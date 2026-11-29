@@ -1,0 +1,783 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'flic/flic_service.dart';
+import 'hub/field_hub.dart';
+import 'models.dart';
+import 'pickup/models.dart' as pk;
+import 'pickup/report.dart' as pkr;
+import 'report.dart';
+import 'test_info.dart';
+import 'voice/voice_engine.dart';
+
+/// One thing waiting to go to the hub.
+class OutboxItem {
+  OutboxItem({required this.kind, required this.id, DateTime? queuedAt, this.lastError = '', this.attempts = 0, this.lastAttemptAt}) : queuedAt = queuedAt ?? DateTime.now();
+  /// sample | daynotes | pickup | delete (hub rows + pictures of a deleted
+  /// sample) | pickupdelete (hub row of a permanently deleted pickup)
+  final String kind;
+  final String id;
+  final DateTime queuedAt;
+  String lastError;
+
+  /// Hub answers that refused this item (4xx). Each one waits longer before
+  /// the next try; it never blocks the items behind it.
+  int attempts;
+  DateTime? lastAttemptAt;
+
+  /// Refused items wait 1, 2, 4 ... up to 60 minutes between tries.
+  bool dueAt(DateTime now) {
+    if (lastError != SendFail.refused.name || attempts == 0 || lastAttemptAt == null) return true;
+    final wait = Duration(minutes: attempts >= 7 ? 60 : (1 << (attempts - 1)));
+    return !now.isBefore(lastAttemptAt!.add(wait));
+  }
+
+  Map<String, dynamic> toJson() => {
+        'kind': kind,
+        'id': id,
+        'queuedAt': queuedAt.toIso8601String(),
+        'lastError': lastError,
+        if (attempts > 0) 'attempts': attempts,
+        if (lastAttemptAt != null) 'lastAttemptAt': lastAttemptAt!.toIso8601String(),
+      };
+  factory OutboxItem.fromJson(Map<String, dynamic> j) => OutboxItem(
+        kind: '${j['kind']}',
+        id: '${j['id']}',
+        queuedAt: DateTime.tryParse('${j['queuedAt']}'),
+        lastError: '${j['lastError'] ?? ''}',
+        attempts: (j['attempts'] as num?)?.toInt() ?? 0,
+        lastAttemptAt: DateTime.tryParse('${j['lastAttemptAt'] ?? ''}'),
+      );
+}
+
+/// Result of a send button.
+class SendOutcome {
+  const SendOutcome({this.sent = 0, this.skipped = 0, this.queued = 0, this.failed = 0, this.notesSent = false, this.error});
+  final int sent;
+  final int skipped;
+  final int queued;
+  /// Samples the hub refused this time (not queued).
+  final int failed;
+  /// Day Notes went out with this send.
+  final bool notesSent;
+  final SendError? error;
+  bool get ok => error == null;
+}
+
+class FieldStore extends ChangeNotifier {
+  FieldStore({HubGateway? hub, this.documentsDir, FlicService? flic, VoiceEngine? voice})
+      : hub = hub ?? SupabaseHubGateway(),
+        flic = flic ?? FlicService(),
+        voice = voice ?? VoiceEngine();
+
+  final HubGateway hub;
+  final FlicService flic;
+  final VoiceEngine voice;
+
+  /// Tests set this so photos land in a temp folder.
+  final Directory? documentsDir;
+
+  List<FieldProject> projects = [];
+  List<SavedMix> mixes = [];
+  List<UwMeasure> measures = [];
+  List<OutboxItem> outbox = [];
+  String? flicButtonId;
+  bool flicEnabled = true;
+  bool loaded = false;
+
+  /// Pickup app data (same screens as MERK Pickup) lives in its own store;
+  /// Crete Pro's Settings edits its dispatch email.
+  static const key = 'merk_crete_pro_store_v1';
+
+  // ---------- persistence ----------
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(key);
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final j = jsonDecode(raw) as Map<String, dynamic>;
+        projects = [for (final p in (j['projects'] as List? ?? const [])) FieldProject.fromJson(Map<String, dynamic>.from(p as Map))];
+        mixes = [for (final m in (j['mixes'] as List? ?? const [])) SavedMix.fromJson(Map<String, dynamic>.from(m as Map))];
+        measures = [for (final m in (j['measures'] as List? ?? const [])) UwMeasure.fromJson(Map<String, dynamic>.from(m as Map))];
+        outbox = [for (final o in (j['outbox'] as List? ?? const [])) OutboxItem.fromJson(Map<String, dynamic>.from(o as Map))];
+        flicButtonId = j['flicButtonId'] as String?;
+        flicEnabled = j['flicEnabled'] != false;
+        sentPickups = {for (final x in (j['sentPickups'] as List? ?? const [])) '$x'};
+        final pr = j['pickupRoutes'];
+        if (pr is Map) {
+          pickupRoutes = {
+            for (final e in pr.entries)
+              '${e.key}': [for (final pt in (e.value as List)) [for (final v in (pt as List)) (v as num).toDouble()]],
+          };
+        }
+      } catch (_) {
+        // Never lose data: keep the unreadable copy.
+        await prefs.setString('${key}_backup_${DateTime.now().millisecondsSinceEpoch}', raw);
+      }
+    }
+    flic.onPersist = () {
+      flicButtonId = flic.buttonId;
+      flicEnabled = flic.enabled;
+      save();
+    };
+    loaded = true;
+    notifyListeners();
+  }
+
+  Future<void> startFlic() => flic.start(savedId: flicButtonId, enabled: flicEnabled);
+
+  Future<void> save() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      key,
+      jsonEncode({
+        'projects': [for (final p in projects) p.toJson()],
+        'mixes': [for (final m in mixes) m.toJson()],
+        'measures': [for (final m in measures) m.toJson()],
+        'outbox': [for (final o in outbox) o.toJson()],
+        'flicButtonId': flicButtonId,
+        'flicEnabled': flicEnabled,
+        'pickupRoutes': pickupRoutesJson(),
+        'sentPickups': sentPickups.toList(),
+      }),
+    );
+  }
+
+  /// Call after any edit: redraws and saves right away.
+  Future<void> changed() async {
+    notifyListeners();
+    await save();
+  }
+
+  Future<Directory> _docs() async => documentsDir ?? await getApplicationDocumentsDirectory();
+
+  Future<String> savePhoto(Uint8List bytes, String name) async {
+    final dir = Directory('${(await _docs()).path}/field_photos');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final id = newFieldId();
+    final ext = name.toLowerCase().endsWith('.png') ? 'png' : 'jpg';
+    final rel = 'field_photos/$id.$ext';
+    await File('${(await _docs()).path}/$rel').writeAsBytes(bytes, flush: true);
+    return rel;
+  }
+
+  Future<Uint8List?> readPhoto(String rel) async {
+    final f = File('${(await _docs()).path}/$rel');
+    return f.existsSync() ? f.readAsBytes() : null;
+  }
+
+  // ---------- lookups ----------
+
+  List<FieldProject> get activeProjects => projects.where((p) => p.deletedAt == null).toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+  FieldProject? projectOfDay(FieldDay d) {
+    for (final p in projects) {
+      if (p.days.contains(d)) return p;
+    }
+    return null;
+  }
+
+  ({FieldProject project, FieldDay day})? findSample(String sampleId) {
+    for (final p in projects) {
+      for (final d in p.days) {
+        for (final s in d.samples) {
+          if (s.id == sampleId) return (project: p, day: d);
+        }
+      }
+    }
+    return null;
+  }
+
+  ({FieldProject project, FieldDay day})? findDay(String dayId) {
+    for (final p in projects) {
+      for (final d in p.days) {
+        if (d.id == dayId) return (project: p, day: d);
+      }
+    }
+    return null;
+  }
+
+  UwMeasure? measureById(String? id) {
+    if (id == null) return null;
+    for (final m in measures) {
+      if (m.id == id) return m;
+    }
+    return null;
+  }
+
+  SavedMix? mixById(String? id) {
+    if (id == null) return null;
+    for (final m in mixes) {
+      if (m.id == id) return m;
+    }
+    return null;
+  }
+
+  List<FieldDay> daysNewestFirst(FieldProject p) => [...p.days]..sort((a, b) {
+        final c = b.date.compareTo(a.date);
+        return c != 0 ? c : b.createdAt.compareTo(a.createdAt);
+      });
+
+  // ---------- edits ----------
+
+  Future<FieldProject> addProject({required String name, String number = '', String? hubProjectId}) async {
+    final p = FieldProject(id: newFieldId(), name: name.trim(), number: number.trim(), hubProjectId: hubProjectId);
+    projects.add(p);
+    await changed();
+    return p;
+  }
+
+  /// Finds or makes the project + day for a Master work order.
+  Future<FieldDay> addDay(FieldProject p, {required DateTime date, String woNumber = '', String? workOrderId, String contractor = ''}) async {
+    final d = FieldDay(id: newFieldId(), date: DateTime(date.year, date.month, date.day), woNumber: woNumber.trim(), workOrderId: workOrderId, contractor: contractor);
+    p.days.add(d);
+    await changed();
+    return d;
+  }
+
+  Future<FieldSample> addSample(FieldDay d) async {
+    final s = FieldSample(id: newFieldId(), number: d.nextSampleNumber);
+    d.lastSampleNumber = s.number;
+    // Carry over the things that stay the same all day.
+    final prev = d.samples.isEmpty ? null : (d.samples.toList()..sort((a, b) => b.number.compareTo(a.number))).first;
+    if (prev != null) {
+      for (final k in stickyInfoKeys) {
+        if (prev.info.containsKey(k)) s.info[k] = prev.info[k]!;
+      }
+      s.specimenSize = prev.specimenSize;
+      s.breaks = [...prev.breaks];
+      if (prev.info.containsKey('specimens_count')) s.info['specimens_count'] = prev.info['specimens_count']!;
+      s.measureId = prev.measureId;
+      s.tare = prev.tare;
+      s.vom = prev.vom;
+      if (prev.mixRefId != null || prev.mix.isNotEmpty) {
+        s.mixRefId = prev.mixRefId;
+        s.mix = Map.of(prev.mix);
+        s.mixNickname = prev.mixNickname;
+        s.mixMaterials = [...prev.mixMaterials];
+        for (final ph in prev.photos.where((p) => p.kind == 'mix_design')) {
+          s.photos.add(FieldPhoto(id: newFieldId(), kind: ph.kind, path: ph.path, name: ph.name));
+        }
+      }
+      // Copied values are not the inspector's entries: an untouched New
+      // Sample stays blank and is never sent.
+      s.carried = {
+        for (final e in s.info.entries) e.key: e.value,
+        for (final e in s.mix.entries) 'mix:${e.key}': e.value,
+        if (s.photos.isNotEmpty) 'photos': '${s.photos.length}',
+      };
+    }
+    d.samples.add(s);
+    await changed();
+    return s;
+  }
+
+  /// Hub test keys of one sample: the full row (Master) and the Review row.
+  static List<String> sampleTestKeys(String sampleId) => [sampleId, 'review-$sampleId'];
+
+  /// Delete Sample (after the confirm dialog): removes it from the phone and
+  /// its two hub rows. Offline or signed out, the hub delete waits in the
+  /// queue; deleting rows that are already gone is not an error.
+  /// Delete Sample, first choice: move it to the day's Recently Deleted.
+  /// The phone keeps it and its hub rows (Master and Review) stay; Restore
+  /// puts it back. A queued send is held and re-queued on Restore.
+  Future<void> moveSampleToRecentlyDeleted(FieldDay d, FieldSample s) => _serial(() async {
+        if (s.number > d.lastSampleNumber) d.lastSampleNumber = s.number;
+        s.queuedAtDelete = outbox.any((o) => o.kind == 'sample' && o.id == s.id);
+        outbox.removeWhere((o) => o.kind == 'sample' && o.id == s.id);
+        d.samples.remove(s);
+        s.deletedAt = DateTime.now();
+        d.deletedSamples
+          ..remove(s)
+          ..insert(0, s);
+        await changed();
+      });
+
+  /// Recently Deleted → Restore.
+  Future<void> restoreSample(FieldDay d, FieldSample s) => _serial(() async {
+        d.deletedSamples.remove(s);
+        s.deletedAt = null;
+        if (!d.samples.contains(s)) d.samples.add(s);
+        d.samples.sort((a, b) => a.number.compareTo(b.number));
+        if (s.queuedAtDelete) _queue('sample', s.id, 'restored');
+        s.queuedAtDelete = false;
+        await changed();
+      });
+
+  /// Delete permanently (from the Delete Sample choice or Recently Deleted).
+  /// Removes it from the phone and, if it ever reached the hub, its full and
+  /// Review rows too, through the offline-safe queue.
+  Future<SendOutcome> deleteSample(FieldDay d, FieldSample s) => _serial(() async {
+        if (s.number > d.lastSampleNumber) d.lastSampleNumber = s.number;
+        final wasQueued = s.queuedAtDelete || s.hubTouched || outbox.any((o) => o.kind == 'sample' && o.id == s.id);
+        d.samples.remove(s);
+        d.deletedSamples.remove(s);
+        outbox.removeWhere((o) => o.kind == 'sample' && o.id == s.id);
+        if (s.sentAt == null && !wasQueued) {
+          await changed();
+          return const SendOutcome();
+        }
+        if (!hub.signedIn) {
+          _queue('delete', s.id, 'signIn');
+          await changed();
+          return const SendOutcome(queued: 1, error: SendError(SendFail.signIn));
+        }
+        try {
+          await _deleteSampleFromHub(s.id);
+          _unqueue('delete', s.id);
+          await changed();
+          return const SendOutcome(sent: 1);
+        } catch (e) {
+          final err = classifyError(e);
+          _queue('delete', s.id, err.reason.name);
+          await changed();
+          return SendOutcome(queued: 1, error: err);
+        }
+      });
+
+  /// A deleted sample's hub rows (full + Review) and its uploaded pictures.
+  Future<void> _deleteSampleFromHub(String sampleId) async {
+    await hub.deleteRows(sampleTestKeys(sampleId));
+    await hub.deleteSampleFiles(sampleId);
+  }
+
+  /// A pickup deleted permanently (Pickup's Recently Deleted or Delete
+  /// permanently): its hub pickup_request row goes too, through the queue.
+  /// Moving it to Recently Deleted leaves the hub alone.
+  Future<SendOutcome> deletePickupFromHub(String pickupId) => _serial(() async {
+        pickupJobs.remove(pickupId);
+        sentPickups.remove(pickupId);
+        _unqueue('pickup', pickupId);
+        // Always cleared in the hub (a row that isn't there is fine): a pickup
+        // can be saved to the hub without being marked sent.
+        if (!hub.signedIn) {
+          _queue('pickupdelete', pickupId, 'signIn');
+          await changed();
+          return const SendOutcome(queued: 1, error: SendError(SendFail.signIn));
+        }
+        try {
+          await hub.deleteRows(['pickup-$pickupId']);
+          _unqueue('pickupdelete', pickupId);
+          await changed();
+          return const SendOutcome(sent: 1);
+        } catch (e) {
+          final err = classifyError(e);
+          _queue('pickupdelete', pickupId, err.reason.name);
+          await changed();
+          return SendOutcome(queued: 1, error: err);
+        }
+      });
+
+  void applyMixToSample(FieldSample s, SavedMix m) {
+    s.mixRefId = m.id;
+    s.mix = Map.of(m.fields);
+    s.mixNickname = m.nickname;
+    s.mixMaterials = [...m.materials];
+    s.photos.removeWhere((p) => p.kind == 'mix_design');
+    if (m.photoPath.isNotEmpty) {
+      s.photos.add(FieldPhoto(id: newFieldId(), kind: 'mix_design', path: m.photoPath, name: m.sourceFile.isEmpty ? 'mix_design.jpg' : m.sourceFile));
+    }
+  }
+
+  /// Items the hub could not take because the day's work order is not in
+  /// Master. They stay queued (never dropped) and the day shows it.
+  bool needsWorkOrder(String kind, String id) => outbox.any((o) => o.kind == kind && o.id == id && o.lastError == SendFail.noWorkOrder.name);
+
+  // ---------- timeline (Flic / tap) ----------
+
+  /// Stamps the next truck time now. Returns what was stamped.
+  TruckTime? stampNext(FieldSample s, {DateTime? at}) {
+    final t = s.nextTruckTime;
+    if (t == null) return null;
+    s.times[t] = at ?? DateTime.now();
+    notifyListeners();
+    unawaited(save());
+    return t;
+  }
+
+  // ---------- sending ----------
+
+  bool _sending = false;
+  Future<void>? _running;
+
+  /// One hub job at a time, so two sends of one sample can never race into
+  /// two rows.
+  Future<T> _serial<T>(Future<T> Function() job) async {
+    while (_running != null) {
+      try {
+        await _running;
+      } catch (_) {}
+    }
+    final c = Completer<void>();
+    _running = c.future;
+    try {
+      return await job();
+    } finally {
+      _running = null;
+      c.complete();
+    }
+  }
+
+  bool get sending => _sending;
+
+  void _queue(String kind, String id, String err) {
+    final existing = outbox.where((o) => o.kind == kind && o.id == id);
+    final OutboxItem o;
+    if (existing.isEmpty) {
+      o = OutboxItem(kind: kind, id: id);
+      outbox.add(o);
+    } else {
+      o = existing.first;
+    }
+    o.lastError = err;
+    if (err == SendFail.refused.name) {
+      o.attempts++;
+      o.lastAttemptAt = DateTime.now();
+    } else {
+      o.attempts = 0;
+      o.lastAttemptAt = null;
+    }
+  }
+
+  /// The hub refused this item (4xx); it is kept and retried later.
+  bool needsAttention(String kind, String id) => outbox.any((o) => o.kind == kind && o.id == id && o.lastError == SendFail.refused.name);
+
+  void _unqueue(String kind, String id) => outbox.removeWhere((o) => o.kind == kind && o.id == id);
+
+  Future<void> _sendSampleNow(FieldProject p, FieldDay d, FieldSample s) async {
+    final target = await hub.resolve(workOrderId: d.workOrderId, woNumber: d.woNumber);
+    if (target.workOrderId != null) d.workOrderId = target.workOrderId;
+    if (target.projectId != null) p.hubProjectId = target.projectId;
+    // From here on something may land in the hub even if the send fails
+    // part way, so a permanent delete must clean up the hub too.
+    s.hubTouched = true;
+    final measure = measureById(s.measureId);
+    final paths = <String, String>{};
+    for (final ph in s.photos) {
+      final bytes = await readPhoto(ph.path);
+      if (bytes == null) continue;
+      final bytesHash = contentHashOf(base64Encode(bytes));
+      if (ph.hubPath.isNotEmpty && ph.hubHash == bytesHash) {
+        // Same picture already in the hub: don't upload it again.
+        paths[ph.kind] = ph.hubPath;
+        continue;
+      }
+      final ext = ph.path.endsWith('.png') ? 'png' : 'jpg';
+      paths[ph.kind] = await hub.uploadFile(
+        target,
+        'crete-pro-${isoDay(d.date)}-${s.id}-${ph.kind}.$ext',
+        HubFile(name: ph.name, bytes: bytes, mime: ext == 'png' ? 'image/png' : 'image/jpeg', note: 'MERK Crete Pro ${ph.kind.replaceAll('_', ' ')} · ${s.name}'),
+      );
+      ph.hubPath = paths[ph.kind]!;
+      ph.hubHash = bytesHash;
+    }
+    final hash = s.contentHash();
+    final sampleId = effectiveInfo(s, 'field_sample_id', day: d);
+    await hub.upsert(
+      target,
+      HubRecord(
+        recordType: 'concrete_sample',
+        testKey: s.id,
+        sampleId: sampleId.isEmpty ? null : sampleId,
+        testDate: isoDay(d.date),
+        details: sampleHubDetails(project: p, day: d, s: s, measure: measure, photoPaths: paths),
+      ),
+    );
+    await hub.upsert(
+      target,
+      HubRecord(
+        recordType: 'concrete_sample_review',
+        testKey: 'review-${s.id}',
+        sampleId: sampleId.isEmpty ? null : sampleId,
+        testDate: isoDay(d.date),
+        details: {...sampleReviewDetails(project: p, day: d, s: s, measure: measure), 'source_test_key': s.id},
+      ),
+    );
+    s.sentAt = DateTime.now();
+    s.sentHash = hash;
+  }
+
+  Future<void> _sendDayNotesNow(FieldProject p, FieldDay d) async {
+    final target = await hub.resolve(workOrderId: d.workOrderId, woNumber: d.woNumber);
+    final hash = notesHash(d.notes);
+    await hub.upsert(
+      target,
+      HubRecord(
+        recordType: 'field_day_notes',
+        testKey: 'daynotes-${d.id}',
+        testDate: isoDay(d.date),
+        details: {
+          'schema': 'merk_crete_pro_day_notes_v1',
+          'project': {'name': p.name, 'number': p.number},
+          'work_order_number': d.woNumber,
+          'work_date': isoDay(d.date),
+          'notes': d.notes,
+        },
+      ),
+    );
+    d.notesSentHash = hash;
+  }
+
+  /// Stable content hash of the notes (FNV, same as samples).
+  static String notesHash(String notes) => contentHashOf(notes);
+
+  bool dayNotesNeedSend(FieldDay d) => d.notes.trim().isNotEmpty && d.notesSentHash != notesHash(d.notes);
+
+  /// Send to Master from the Sample page.
+  Future<SendOutcome> sendSample(FieldSample s) => _serial(() async {
+        final loc = findSample(s.id);
+        if (loc == null) return const SendOutcome(error: SendError(SendFail.refused, 'missing'));
+        if (!s.hasAnyData) return const SendOutcome(skipped: 1, error: SendError(SendFail.refused, 'blank'));
+        _sending = true;
+        notifyListeners();
+        try {
+          await _sendSampleNow(loc.project, loc.day, s);
+          _unqueue('sample', s.id);
+          if (dayNotesNeedSend(loc.day)) {
+            try {
+              await _sendDayNotesNow(loc.project, loc.day);
+              _unqueue('daynotes', loc.day.id);
+            } catch (_) {
+              _queue('daynotes', loc.day.id, 'retry');
+            }
+          }
+          return const SendOutcome(sent: 1);
+        } catch (e) {
+          final err = classifyError(e);
+          if (err.reason == SendFail.offline || err.reason == SendFail.signIn) {
+            _queue('sample', s.id, err.reason.name);
+            return SendOutcome(queued: 1, error: err);
+          }
+          // Refused (4xx): kept, badged and retried later.
+          if (err.reason == SendFail.refused) _queue('sample', s.id, err.reason.name);
+          return SendOutcome(failed: 1, error: err);
+        } finally {
+          _sending = false;
+          await changed();
+        }
+      });
+
+  /// Day-level Send to Master: every sample not yet sent (or changed since it
+  /// was sent). Already-sent samples are skipped; nothing is duplicated.
+  Future<SendOutcome> sendDay(FieldDay d) => _serial(() async {
+        final p = projectOfDay(d);
+        if (p == null) return const SendOutcome(error: SendError(SendFail.refused, 'missing'));
+        _sending = true;
+        notifyListeners();
+        var sent = 0, skipped = 0, queued = 0, failed = 0;
+        var notesSent = false;
+        SendError? firstErr;
+        try {
+          final todo = [...d.samples]..sort((a, b) => a.number.compareTo(b.number));
+          for (final s in todo) {
+            if (s.isSentAndCurrent || !s.hasAnyData) {
+              skipped++;
+              continue;
+            }
+            if (firstErr != null && firstErr.reason == SendFail.offline) {
+              _queue('sample', s.id, 'offline');
+              queued++;
+              continue;
+            }
+            try {
+              await _sendSampleNow(p, d, s);
+              _unqueue('sample', s.id);
+              sent++;
+            } catch (e) {
+              final err = classifyError(e);
+              firstErr ??= err;
+              if (err.reason == SendFail.offline || err.reason == SendFail.signIn) {
+                _queue('sample', s.id, err.reason.name);
+                queued++;
+              } else {
+                if (err.reason == SendFail.refused) _queue('sample', s.id, err.reason.name);
+                failed++;
+              }
+              if (err.reason == SendFail.noWorkOrder || err.reason == SendFail.signIn) break;
+            }
+          }
+          if (firstErr == null && dayNotesNeedSend(d)) {
+            try {
+              await _sendDayNotesNow(p, d);
+              _unqueue('daynotes', d.id);
+              notesSent = true;
+            } catch (e) {
+              final err = classifyError(e);
+              firstErr = err;
+              _queue('daynotes', d.id, err.reason.name);
+            }
+          } else if (dayNotesNeedSend(d)) {
+            _queue('daynotes', d.id, firstErr!.reason.name);
+          }
+          return SendOutcome(sent: sent, skipped: skipped, queued: queued, failed: failed, notesSent: notesSent, error: firstErr);
+        } finally {
+          _sending = false;
+          await changed();
+        }
+      });
+
+  /// Resend everything queued (launch, app back in front, every minute).
+  /// Stops at the first "still offline" (no signal: the rest would fail
+  /// too). An item the hub refuses is badged, waits longer each time, and
+  /// never blocks the items behind it.
+  Future<int> retryOutbox({DateTime? now}) => _serial(() async {
+        if (outbox.isEmpty || !hub.signedIn) return 0;
+        var done = 0;
+        final at = now ?? DateTime.now();
+        for (final o in [...outbox]) {
+          if (!o.dueAt(at)) continue;
+          try {
+            if (o.kind == 'sample') {
+              final loc = findSample(o.id);
+              if (loc == null) {
+                _unqueue(o.kind, o.id);
+                continue;
+              }
+              final s = loc.day.samples.firstWhere((x) => x.id == o.id);
+              await _sendSampleNow(loc.project, loc.day, s);
+            } else if (o.kind == 'daynotes') {
+              final loc = findDay(o.id);
+              if (loc == null) {
+                _unqueue(o.kind, o.id);
+                continue;
+              }
+              await _sendDayNotesNow(loc.project, loc.day);
+            } else if (o.kind == 'delete') {
+              await _deleteSampleFromHub(o.id);
+            } else if (o.kind == 'pickupdelete') {
+              await hub.deleteRows(['pickup-${o.id}']);
+            } else if (o.kind == 'pickup') {
+              final job = pickupJobs[o.id] ?? pickupLookup?.call(o.id);
+              if (job == null) {
+                _unqueue(o.kind, o.id);
+                continue;
+              }
+              await _sendPickupNow(job.$1, job.$2);
+            }
+            _unqueue(o.kind, o.id);
+            done++;
+          } catch (e) {
+            final err = classifyError(e);
+            _queue(o.kind, o.id, err.reason.name);
+            if (err.reason == SendFail.refused) o.lastAttemptAt = at;
+            if (err.reason == SendFail.offline) break;
+            // noWorkOrder / refused: keep it queued with the reason so the
+            // day shows it. Never dropped silently.
+          }
+        }
+        await changed();
+        return done;
+      });
+
+  // ---------- pickup ----------
+
+  /// Pickups waiting to send (kept in memory and rebuilt by the pickup store
+  /// on launch; the pickup itself is saved by the pickup store).
+  final Map<String, (pk.Pickup, pk.Project)> pickupJobs = {};
+
+  /// Finds a saved pickup after a restart (wired to the pickup store).
+  (pk.Pickup, pk.Project)? Function(String pickupId)? pickupLookup;
+
+  Future<void> _sendPickupNow(pk.Pickup pickup, pk.Project project) async {
+    final target = await hub.resolve(woNumber: pickup.workOrder, requireWorkOrder: false);
+    await hub.upsert(
+      target,
+      HubRecord(
+        recordType: 'pickup_request',
+        testKey: 'pickup-${pickup.id}',
+        testDate: isoDay(pickup.date),
+        details: {
+          'schema': 'merk_crete_pro_pickup_request_v1',
+          'project': {'name': project.name, 'number': project.number},
+          ...pickup.toJson(),
+          'route': pickupRoutes[pickup.id] ?? const [],
+          'report_text': pkr.buildReport(pickup: pickup, project: project),
+          'total_cylinders': pickup.totalCylinders,
+          'total_beams': pickup.totalBeams,
+        },
+      ),
+    );
+    confirmPickup(pickup, DateTime.now());
+    sentPickups.add(pickup.id);
+  }
+
+  /// Traced pickup routes (lat/lon points), by pickup id.
+  Map<String, List<List<double>>> pickupRoutes = {};
+
+  /// Pickups emailed or saved to the hub (the "Sent ✓" mark).
+  Set<String> sentPickups = {};
+
+  /// Email / send pressed on a pickup: save it to the hub (queued when
+  /// offline) and add the confirmation line to the matching samples.
+  Future<SendOutcome> sendPickup(pk.Pickup pickup, pk.Project project, {bool emailed = false}) => _serial(() async {
+        pickupJobs[pickup.id] = (pickup, project);
+        if (emailed) {
+          confirmPickup(pickup, DateTime.now());
+          sentPickups.add(pickup.id);
+        }
+        if (!hub.signedIn) {
+          _queue('pickup', pickup.id, 'signIn');
+          await changed();
+          return const SendOutcome(queued: 1, error: SendError(SendFail.signIn));
+        }
+        try {
+          await _sendPickupNow(pickup, project);
+          _unqueue('pickup', pickup.id);
+          await changed();
+          return const SendOutcome(sent: 1);
+        } catch (e) {
+          final err = classifyError(e);
+          _queue('pickup', pickup.id, err.reason.name);
+          await changed();
+          return SendOutcome(queued: 1, error: err);
+        }
+      });
+
+  /// "Pickup request sent: confirmed · date time" goes on every sample of
+  /// the day with this work order (cast before the pickup was sent).
+  void confirmPickup(pk.Pickup pickup, DateTime at) {
+    final wo = pickup.workOrder.trim().toLowerCase();
+    for (final p in projects) {
+      for (final d in p.days) {
+        final match = wo.isNotEmpty
+            ? d.woNumber.trim().toLowerCase() == wo
+            : (p.name.trim().toLowerCase() == pickup.jobSite.trim().toLowerCase() && isoDay(d.date) == isoDay(pickup.date));
+        if (!match) continue;
+        for (final s in d.samples) {
+          if (s.pickupConfirmedAt != null) continue;
+          final cast = s.times[TruckTime.cast] ?? s.times[TruckTime.sampled] ?? s.createdAt;
+          if (cast.isAfter(at)) continue;
+          s.pickupConfirmedAt = at;
+          // Already in Master: resend (same row) so it shows the pickup line.
+          if (s.sentHash != null) _queue('sample', s.id, 'pickup');
+        }
+      }
+    }
+  }
+
+  // ---------- pickup outbox persistence ----------
+
+  Map<String, dynamic> pickupRoutesJson() => {for (final e in pickupRoutes.entries) e.key: e.value};
+
+  @override
+  void dispose() {
+    flic.dispose();
+    super.dispose();
+  }
+}
+
+/// Sample day rows: "Deck 4K · Truck 31 · 144.2 pcf" / "in progress".
+String sampleRowSubtitle(FieldSample s) {
+  final parts = <String>[
+    if (s.mixNickname.trim().isNotEmpty) s.mixNickname.trim() else if ((s.mix['mix_id'] ?? '').isNotEmpty) s.mix['mix_id']!,
+    if (s.truck.trim().isNotEmpty) 'Truck ${s.truck.trim()}',
+    s.unitWeight != null ? '${s.unitWeightText} pcf' : 'in progress',
+  ];
+  return parts.join(' · ');
+}

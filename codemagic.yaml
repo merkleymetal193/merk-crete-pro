@@ -1,0 +1,51 @@
+# Codemagic: build MERK Crete Pro for iOS and upload it to App Store Connect / TestFlight.
+# Uses the same Apple signing (.p12 / .p8) and App Store Connect API key as the
+# other MERK apps. Set "integrations > app_store_connect" to the name of that
+# key in Codemagic (Team settings > Integrations > Developer Portal).
+#
+# Before the first build, Chris needs to:
+#   1. Create the GitHub repo merkleymetal193/merk-crete-pro and add it in Codemagic
+#      (this file does not create that repo).
+#   2. Register iOS bundle ID com.merkleymetal.merkCretePro in Apple Developer >
+#      Identifiers, and create the app in App Store Connect (name MERK Crete Pro,
+#      SKU merk-crete-pro).
+#   3. Android applicationId is com.merkleymetal.merk_crete_pro (underscore is fine on
+#      Android; Apple does not allow underscores, so the iOS ID has none).
+workflows:
+  ios-release:
+    name: MERK Crete Pro (iOS)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    integrations:
+      app_store_connect: MERK App Store Connect
+    environment:
+      flutter: stable
+      xcode: latest
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.merkleymetal.merkCretePro
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: main
+          include: true
+    scripts:
+      - name: Get packages
+        script: flutter pub get
+      - name: Tests
+        script: flutter test
+      - name: Signing profiles
+        script: xcode-project use-profiles
+      - name: Build ipa
+        # Version and build number come from pubspec.yaml (version: 1.0.0+1).
+        # Bump the +N before each new TestFlight upload.
+        script: flutter build ipa --release --export-options-plist=/Users/builder/export_options.plist
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - build/ios/archive/Runner.xcarchive/dSYMs/**/*.dSYM
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
