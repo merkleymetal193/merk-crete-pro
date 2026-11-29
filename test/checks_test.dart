@@ -442,6 +442,7 @@ void main() {
     expect(find.text('Coastal Ready Mix'), findsWidgets);
     expect(find.text('W01-26-31540-C01'), findsOneWidget);
     await tester.scrollUntilVisible(find.byKey(const ValueKey('ti-done')), 400, scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('ti-done')));
     await tester.pumpAndSettle();
 

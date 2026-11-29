@@ -8,6 +8,7 @@ import 'share_out.dart';
 import 'store.dart';
 import 'decimal_input.dart';
 import 'hooks.dart';
+import 'pickup_map.dart';
 import 'theme.dart';
 
 class PickupScreen extends StatefulWidget {
@@ -268,6 +269,15 @@ class _PickupScreenState extends State<PickupScreen> {
     lonC.dispose();
   }
 
+  Future<void> _onPinMoved(double lat, double lon) async {
+    final p = pickup;
+    if (p == null) return;
+    p.lat = lat;
+    p.lon = lon;
+    await widget.store.updatePickup(p);
+    if (mounted) setState(() {});
+  }
+
   Future<void> _addPhoto() async {
     final source = await showModalBottomSheet<ImageSource>(
       context: context,
@@ -478,7 +488,19 @@ class _PickupScreenState extends State<PickupScreen> {
                           const SizedBox(height: 18),
                           const Text('Location', style: merkSectionStyle),
                           const SizedBox(height: 8),
-                          _MapTile(lat: p.lat, lon: p.lon),
+                          PickupMapTile(lat: p.lat, lon: p.lon, onPinMoved: _onPinMoved),
+                          if (p.hasLocation) ...[
+                            const SizedBox(height: 6),
+                            const Text(
+                              'Drag the pin to adjust. Pinch or use + / − to zoom.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                color: MerkColors.muted,
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 10),
                           SizedBox(
                             height: 48,
@@ -979,90 +1001,4 @@ class _TotalLine extends StatelessWidget {
       ),
     );
   }
-}
-
-class _MapTile extends StatelessWidget {
-  const _MapTile({this.lat, this.lon});
-  final double? lat;
-  final double? lon;
-
-  @override
-  Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: SizedBox(
-        height: 120,
-        width: double.infinity,
-        child: CustomPaint(
-          painter: _MapPainter(hasPin: lat != null && lon != null),
-        ),
-      ),
-    );
-  }
-}
-
-class _MapPainter extends CustomPainter {
-  _MapPainter({required this.hasPin});
-  final bool hasPin;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    canvas.drawRect(rect, Paint()..color = const Color(0xFFD5E4DA));
-    final hill = Path()
-      ..moveTo(0, size.height * 0.72)
-      ..cubicTo(
-        size.width * 0.2,
-        size.height * 0.5,
-        size.width * 0.45,
-        size.height * 0.8,
-        size.width * 0.7,
-        size.height * 0.55,
-      )
-      ..cubicTo(
-        size.width * 0.85,
-        size.height * 0.4,
-        size.width * 0.95,
-        size.height * 0.55,
-        size.width,
-        size.height * 0.5,
-      )
-      ..lineTo(size.width, size.height)
-      ..lineTo(0, size.height)
-      ..close();
-    canvas.drawPath(hill, Paint()..color = const Color(0xFFC3D6C8));
-    final road = Path()
-      ..moveTo(-10, size.height * 0.65)
-      ..cubicTo(
-        size.width * 0.3,
-        size.height * 0.55,
-        size.width * 0.55,
-        size.height * 0.75,
-        size.width + 10,
-        size.height * 0.62,
-      );
-    canvas.drawPath(
-      road,
-      Paint()
-        ..color = const Color(0xFFEEF1EE)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 14
-        ..strokeCap = StrokeCap.round,
-    );
-    if (hasPin) {
-      final px = size.width * 0.58;
-      final py = size.height * 0.42;
-      final pin = Path()
-        ..moveTo(px, py + 22)
-        ..cubicTo(px + 14, py + 6, px + 14, py - 6, px, py - 16)
-        ..cubicTo(px - 14, py - 6, px - 14, py + 6, px, py + 22)
-        ..close();
-      canvas.drawPath(pin, Paint()..color = const Color(0xFFE53935));
-      canvas.drawCircle(Offset(px, py - 6), 5.5, Paint()..color = Colors.white);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _MapPainter oldDelegate) =>
-      oldDelegate.hasPin != hasPin;
 }

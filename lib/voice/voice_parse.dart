@@ -207,9 +207,14 @@ String? parseSpokenNumber(String words) {
 }
 
 /// Spoken test names, longest first so "air temp" wins over "air".
+/// "amb" is ambient; bare "temp" is concrete. Homophones of "air" are
+/// included because speech-to-text often hears "heir" / "hair" / "aire".
+/// "are" is not included: it is a common word ("we are at 5 slump").
 const _names = <List<String>, VoiceTarget>{
   ['ambient', 'temperature']: VoiceTarget.ambient,
   ['ambient', 'temp']: VoiceTarget.ambient,
+  ['amb', 'temperature']: VoiceTarget.ambient,
+  ['amb', 'temp']: VoiceTarget.ambient,
   ['air', 'temperature']: VoiceTarget.ambient,
   ['air', 'temp']: VoiceTarget.ambient,
   ['concrete', 'temperature']: VoiceTarget.concrete,
@@ -218,6 +223,7 @@ const _names = <List<String>, VoiceTarget>{
   ['gross', 'weight']: VoiceTarget.gross,
   ['air', 'content']: VoiceTarget.air,
   ['ambient']: VoiceTarget.ambient,
+  ['amb']: VoiceTarget.ambient,
   ['concrete']: VoiceTarget.concrete,
   ['temperature']: VoiceTarget.concrete,
   ['temp']: VoiceTarget.concrete,
@@ -226,6 +232,10 @@ const _names = <List<String>, VoiceTarget>{
   ['gross']: VoiceTarget.gross,
   ['weight']: VoiceTarget.gross,
   ['air']: VoiceTarget.air,
+  ['heir']: VoiceTarget.air,
+  ['hair']: VoiceTarget.air,
+  ['err']: VoiceTarget.air,
+  ['aire']: VoiceTarget.air,
   ['tare']: VoiceTarget.tare,
   ['tear']: VoiceTarget.tare,
   ['vom']: VoiceTarget.vom,
@@ -237,6 +247,7 @@ const _names = <List<String>, VoiceTarget>{
 List<VoiceCommand> parseVoiceCommands(String words) {
   final toks = normalizeTokens(words);
   final out = <VoiceCommand>[];
+  final consumed = <int>{};
   var i = 0;
   var deleting = false;
   while (i < toks.length) {
@@ -269,6 +280,7 @@ List<VoiceCommand> parseVoiceCommands(String words) {
       i++;
       continue;
     }
+    final nameAt = i;
     i += len;
     if (deleting) {
       out.add(VoiceCommand(target, null, delete: true));
@@ -278,7 +290,25 @@ List<VoiceCommand> parseVoiceCommands(String words) {
     final run = <String>[];
     while (i < toks.length && _isNumTok(toks[i])) {
       run.add(toks[i]);
+      consumed.add(i);
       i++;
+    }
+    // "air 5.2" is the usual order. Speech often comes out "5.2 air" or
+    // "5 percent air" (percent already dropped). Only Air may look back,
+    // and only at a number that no earlier command already used.
+    if (run.isEmpty &&
+        target == VoiceTarget.air &&
+        nameAt > 0 &&
+        _isNumTok(toks[nameAt - 1])) {
+      var start = nameAt - 1;
+      while (start > 0 && _isNumTok(toks[start - 1])) {
+        start--;
+      }
+      final idxs = [for (var k = start; k < nameAt; k++) k];
+      if (idxs.every((k) => !consumed.contains(k))) {
+        run.addAll(toks.sublist(start, nameAt));
+        consumed.addAll(idxs);
+      }
     }
     final v = _joinNumber(run);
     if (v != null) out.add(VoiceCommand(target, v));

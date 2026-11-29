@@ -51,12 +51,6 @@ const infoSections = <InfoSection>[
     InfoField('cement_factor', 'Cement factor (sk/yd³)', kind: InfoKind.number, pair: true),
     InfoField('wc_ratio', 'Water-cement ratio', kind: InfoKind.number, pair: true),
   ]),
-  InfoSection('Equipment', [
-    InfoField('slump_cone', 'Slump cone', pair: true),
-    InfoField('thermometer', 'Thermometer', pair: true),
-    InfoField('air_meter', 'Air meter', pair: true),
-    InfoField('uw_measure', 'Unit weight measure', pair: true),
-  ]),
   InfoSection('Times & quantities', [
     InfoField('date_cast', 'Date cast', kind: InfoKind.date, pair: true),
     InfoField('time_sampled', 'Time sampled', kind: InfoKind.time, pair: true),
@@ -67,14 +61,6 @@ const infoSections = <InfoSection>[
     InfoField('batch_weight_lb', 'Total batch weight (lb)', kind: InfoKind.number),
   ]),
   InfoSection('Field data', [
-    InfoField('slump_method', 'Slump method', pair: true),
-    InfoField('measured_slump_in', 'Measured slump (in)', kind: InfoKind.number, pair: true),
-    InfoField('super_plasticized_slump_in', 'Super plasticized slump (in)', kind: InfoKind.number),
-    InfoField('air_method', 'Air method', pair: true),
-    InfoField('air_content_pct', 'Air content (%)', kind: InfoKind.number, pair: true),
-    InfoField('air_temp_f', 'Air temperature (°F)', kind: InfoKind.number, pair: true),
-    InfoField('concrete_temp_f', 'Concrete temp (°F)', kind: InfoKind.number, pair: true),
-    InfoField('unit_weight_pcf', 'Unit weight (pcf)', kind: InfoKind.number, pair: true),
     InfoField('relative_yield', 'Relative yield', kind: InfoKind.number, pair: true),
     InfoField('yield_yd3', 'Yield (yd³)', kind: InfoKind.number, pair: true),
     InfoField('water_before_gal', 'Water added before test (gal)', kind: InfoKind.number, pair: true),
@@ -160,8 +146,16 @@ String autoInfo(FieldSample s, String key, {required FieldDay day, String measur
       final t = tk('supplier').isNotEmpty ? tk('supplier') : (tk('ready_mix_supplier').isNotEmpty ? tk('ready_mix_supplier') : tk('producer'));
       return t.isNotEmpty ? t : m('supplier');
     case 'plant':
-      final t = tk('batch_plant').isNotEmpty ? tk('batch_plant') : (tk('plant').isNotEmpty ? tk('plant') : tk('plant_name'));
-      return t.isNotEmpty ? t : m('batch_plant');
+      final batch = tk('batch_plant');
+      if (batch.isNotEmpty) return batch;
+      final combined = _joinPlant(tk('plant'), tk('plant_name'));
+      return combined.isNotEmpty ? combined : m('batch_plant');
+    case 'wc_ratio':
+      final before = double.tryParse((s.info['water_before_gal'] ?? '').replaceAll(',', '').trim()) ?? 0;
+      final after = double.tryParse((s.info['water_after_gal'] ?? '').replaceAll(',', '').trim()) ?? 0;
+      final r = ticketWcRatio(s.ticketRead, waterBeforeGal: before, waterAfterGal: after);
+      if (r != null) return r.toStringAsFixed(3);
+      return m('wc_ratio');
     case 'mix':
       final id = m('mix_id');
       final name = m('official_name');
@@ -315,6 +309,125 @@ double? ticketBatchWeightLb(Map<String, dynamic> ticketRead) {
   }
   if (waterLb == null) return null;
   return solids + waterLb;
+}
+
+
+String _joinPlant(String plant, String name) {
+  if (plant.isEmpty) return name;
+  if (name.isEmpty) return plant;
+  final a = plant.toLowerCase();
+  final b = name.toLowerCase();
+  if (a.contains(b) || b.contains(a)) return plant.length >= name.length ? plant : name;
+  return '$plant $name';
+}
+
+bool _isCementitious(Map m) {
+  final id = '${m['id'] ?? ''}'.toLowerCase().trim();
+  final name = '${m['name'] ?? ''}';
+  if (id == 'cement' || id == 'fly_ash' || id == 'flyash' || id == 'slag' || id == 'silica' || id == 'silica_fume' || id == 'pozzolan') {
+    return true;
+  }
+  return RegExp(r'cement|fly\s*-?\s*ash|flyash|\bslag\b|silica\s*fume|pozzolan', caseSensitive: false).hasMatch(name);
+}
+
+double? _ticketNum(Object? v) {
+  if (v is num) return v.toDouble();
+  return double.tryParse('${v ?? ''}'.replaceAll(',', '').trim());
+}
+
+/// Total cementitious weight (lb) from the ticket: cement, fly ash, slag,
+/// silica fume, pozzolan. Null if a cementitious line has no weight.
+bool _isTotalCementitious(Map m) {
+  final name = '${m['name'] ?? ''}'.toLowerCase();
+  final id = '${m['id'] ?? ''}'.toLowerCase();
+  return (name.contains('total') && name.contains('cementitious')) ||
+      id == 'total_cementitious' ||
+      id == 'cementitious_total';
+}
+
+double? ticketCementitiousLb(Map<String, dynamic> ticketRead) {
+  final mats = ticketRead['materials'];
+  if (mats is! List || mats.isEmpty) return null;
+  // A printed "Total cementitious" summary is the load total; do not also
+  // add the cement / fly ash lines that make it up.
+  for (final m in mats) {
+    if (m is! Map || !_isTotalCementitious(m)) continue;
+    final a = _ticketNum(m['actual_lb']);
+    if (a != null && a > 0) return a;
+  }
+  var total = 0.0;
+  var any = false;
+  for (final m in mats) {
+    if (m is! Map || !_isCementitious(m) || _isTotalCementitious(m)) continue;
+    final a = _ticketNum(m['actual_lb']);
+    if (a == null) return null;
+    total += a;
+    any = true;
+  }
+  if (!any || total <= 0) return null;
+  return total;
+}
+
+double? _fieldWaterLb(Map f, List<String> galKeys, List<String> lbKeys) {
+  for (final k in lbKeys) {
+    final v = _ticketNum(f[k]);
+    if (v != null) return v;
+  }
+  for (final k in galKeys) {
+    final v = _ticketNum(f[k]);
+    if (v != null) return v * 8.33;
+  }
+  return null;
+}
+
+/// Mix water from the ticket in lb: batched water (labelled field, else the
+/// water material line) plus moisture water when the reader returned it.
+/// Moisture is omitted when missing, never guessed. [siteGal] is water added
+/// at the site (Test Info, before and after the test).
+double? ticketMixWaterLb(Map<String, dynamic> ticketRead, {double siteGal = 0}) {
+  final f = ticketRead['fields'];
+  final fields = f is Map ? f : const <String, dynamic>{};
+  double? batched = _fieldWaterLb(fields, const ['water_batched_gal'], const ['water_batched_lb']);
+  if (batched == null) {
+    final mats = ticketRead['materials'];
+    if (mats is List) {
+      final waterName = RegExp(r'^\s*(batch(ed)?\s+)?water[g]?(\s+(batched|total|lb|lbs|gal|gals))?\s*$', caseSensitive: false);
+      for (final m in mats) {
+        if (m is! Map) continue;
+        final id = '${m['id'] ?? ''}'.toLowerCase();
+        final name = '${m['name'] ?? ''}';
+        if (id != 'water' && !waterName.hasMatch(name)) continue;
+        final a = _ticketNum(m['actual_lb']);
+        if (a == null) continue;
+        final unit = '${m['unit'] ?? ''}'.toLowerCase().trim();
+        if (unit.startsWith('gal')) {
+          batched = a * 8.33;
+        } else if (unit.startsWith('lb')) {
+          batched = a;
+        }
+        // No unit: never guessed (same rule as ticketBatchWeightLb).
+        break;
+      }
+    }
+  }
+  if (batched == null) return null;
+  final moisture = _fieldWaterLb(
+        fields,
+        const ['water_moisture_gal', 'moisture_water_gal', 'water_from_moisture_gal'],
+        const ['water_moisture_lb', 'moisture_water_lb', 'water_from_moisture_lb'],
+      ) ??
+      0;
+  return batched + moisture + siteGal * 8.33;
+}
+
+/// As-batched / as-placed water-cementitious ratio from the ticket. Null when
+/// cementitious weight or batched water is missing. Includes site water when
+/// given; missing moisture water is skipped, not invented.
+double? ticketWcRatio(Map<String, dynamic> ticketRead, {double waterBeforeGal = 0, double waterAfterGal = 0}) {
+  final c = ticketCementitiousLb(ticketRead);
+  final w = ticketMixWaterLb(ticketRead, siteGal: waterBeforeGal + waterAfterGal);
+  if (c == null || c <= 0 || w == null || w <= 0) return null;
+  return w / c;
 }
 
 String effectiveInfo(FieldSample s, String key, {required FieldDay day, String measureCode = ''}) {

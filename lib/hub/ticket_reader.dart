@@ -197,9 +197,17 @@ int applyTicketToSample(FieldSample s, Map<String, dynamic> result, {required Da
     s.load = load;
     n++;
   }
-  final when = parseTicketDateTime(_first(f, ['date']), _first(f, ['time_loaded', 'time_batched', 'batch_time']), fallbackDay: dayDate);
+  // Prefer time_batched. Fall back to time_loaded when batch time is blank
+  // so tickets that only print a loaded/leave time still fill Date batched.
+  // When both are present, time_batched wins (Leave Plant must not replace it).
+  final when = parseTicketDateTime(_first(f, ['date']), _first(f, ['time_batched', 'batch_time', 'time_loaded']), fallbackDay: dayDate);
   if (s.batchedAt == null && when != null) {
     s.batchedAt = when;
+    n++;
+  }
+  final arrived = parseTicketDateTime(_first(f, ['date']), _first(f, ['time_arrived', 'arrived', 'time_arrival']), fallbackDay: dayDate);
+  if (s.times[TruckTime.arrived] == null && arrived != null) {
+    s.times[TruckTime.arrived] = arrived;
     n++;
   }
   final mixId = _first(f, ['mix_id', 'mix_design_number', 'mix_number']);
