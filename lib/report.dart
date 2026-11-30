@@ -190,5 +190,24 @@ Map<String, dynamic> sampleReviewDetails({
     'yield_yd3': info['yield_yd3'],
     'relative_yield': info['relative_yield'],
     'pickup': s.pickupConfirmedAt == null ? null : pickupLine(s.pickupConfirmedAt!),
+    'plant_name': effectiveInfo(s, 'plant', day: day),
+    'plant_location': plantLocation(s),
   };
+}
+
+/// Where the plant is, exactly as the ticket (or the mix) printed it. Blank
+/// when neither says: never guessed.
+String plantLocation(FieldSample s) {
+  String pick(Object? src, List<String> keys) {
+    if (src is! Map) return '';
+    for (final k in keys) {
+      final v = '${src[k] ?? ''}'.trim();
+      if (v.isNotEmpty && v.toLowerCase() != 'null') return v;
+    }
+    return '';
+  }
+
+  const keys = ['plant_location', 'plant_address', 'batch_plant_location', 'batch_plant_address', 'plant_city'];
+  final t = pick(s.ticketRead['fields'], keys);
+  return t.isNotEmpty ? t : pick(s.mix, keys);
 }

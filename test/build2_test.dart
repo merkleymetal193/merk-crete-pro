@@ -239,6 +239,25 @@ void main() {
     expect(jsonEncode(r).contains('Deck 4K'), isFalse);
   });
 
+  test('GB-64 the Review row carries plant name and plant location, never water or w/cm', () async {
+    final store = testStore();
+    final seed = await seedStoryboard(store);
+    fillResults(seed.s3);
+    seed.s3.ticketRead = {
+      'fields': {'batch_plant': 'Plant 12', 'plant_location': '1200 Quarry Rd, Mesa AZ'}
+    };
+    final r = sampleReviewDetails(project: seed.project, day: seed.day, s: seed.s3);
+    expect(r['plant_name'], 'Plant 12');
+    expect(r['plant_location'], '1200 Quarry Rd, Mesa AZ');
+    for (final k in ['wc_ratio', 'water_before_gal', 'water_after_gal', 'site_water_gal', 'moisture_water_gal']) {
+      expect(r.containsKey(k), isFalse, reason: k);
+    }
+    seed.s3.ticketRead = {'fields': {'batch_plant': 'Plant 12'}};
+    seed.s3.mix.remove('plant_location');
+    final r2 = sampleReviewDetails(project: seed.project, day: seed.day, s: seed.s3);
+    expect(r2['plant_location'], '', reason: 'no location printed: left blank, never guessed');
+  });
+
   test('L8 Test Info unit weight always matches the Sample page', () async {
     final s = FieldSample(id: 'x', number: 1)
       ..tare = '8.05'
