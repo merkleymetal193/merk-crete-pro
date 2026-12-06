@@ -348,7 +348,7 @@ void main() {
     final seed = await seedStoryboard(store);
     fillResults(seed.s3);
     final d = seed.day, s = seed.s3;
-    expect(effectiveInfo(s, 'field_sample_id', day: d), 'W01-26-31540-C03');
+    expect(effectiveInfo(s, 'field_sample_id', day: d), 'WO1-26-31540-C03');
     expect(effectiveInfo(s, 'supplier', day: d), 'Coastal Ready Mix');
     expect(effectiveInfo(s, 'design_strength_psi', day: d), '4000');
     expect(effectiveInfo(s, 'measured_slump_in', day: d), '4.5');
@@ -397,9 +397,9 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('day-save')));
     await tester.pumpAndSettle();
     final day = store.projects.single.days.single;
-    expect(day.woNumber, 'W01-26-31540');
+    expect(day.woNumber, 'WO1-26-31540');
     if (find.byKey(const ValueKey('day-new-sample')).evaluate().isEmpty) {
-      await tester.tap(find.textContaining('WO W01-26-31540').first);
+      await tester.tap(find.textContaining('WO1-26-31540').first);
       await tester.pumpAndSettle();
     }
 
@@ -440,7 +440,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Test Info'), findsOneWidget);
     expect(find.text('Coastal Ready Mix'), findsWidgets);
-    expect(find.text('W01-26-31540-C01'), findsOneWidget);
+    expect(find.text('WO1-26-31540-C01'), findsOneWidget);
     await tester.scrollUntilVisible(find.byKey(const ValueKey('ti-done')), 400, scrollable: find.byType(Scrollable).first);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('ti-done')));

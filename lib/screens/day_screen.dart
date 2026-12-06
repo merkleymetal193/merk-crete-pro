@@ -1,3 +1,8 @@
+import '../pickup/from_day.dart';
+import '../pickup/hooks.dart';
+import '../pickup/pickup_screen.dart' as pks;
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../hub/field_hub.dart';
@@ -34,6 +39,82 @@ class _DayScreenState extends State<DayScreen> {
     setState(() => _banner = sendBanner(r));
   }
 
+  /// Edit Date / Work Order: same dialog as New Date / Work Session. The WO
+  /// may stay blank (Pending) until the real one is known.
+  Future<void> _editDay() async {
+    var date = day.date;
+    var wo = day.woNumber;
+    final ok = await showFieldDialog<bool>(
+      context,
+      (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+          const Text('Edit Date / Work Order', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+          LabeledField(
+            key: const ValueKey('edit-day-date'),
+            label: 'Date',
+            value: mdy(date),
+            onTap: () async {
+              final d = await showDatePicker(context: ctx, initialDate: date, firstDate: DateTime(2020), lastDate: DateTime(2100));
+              if (d != null) setD(() => date = d);
+            },
+          ),
+          LabeledField(key: const ValueKey('edit-day-wo'), label: 'Work order', value: wo, hint: 'Pending', autocorrect: false, capitalization: TextCapitalization.characters, onChanged: (v) => wo = v),
+          Row(children: [
+            Expanded(child: BigButton('Cancel', style: BtnStyle.outlineInk, onPressed: () => Navigator.pop(ctx, false))),
+            const SizedBox(width: 10),
+            Expanded(child: BigButton('Save', key: const ValueKey('edit-day-save'), onPressed: () => Navigator.pop(ctx, true))),
+          ]),
+        ]),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await store.editDay(day, date: date, woNumber: wo);
+    // Anything already in Master goes again with the fixed date / WO.
+    unawaited(store.retryOutbox());
+  }
+
+  /// Pickup Request from this day: choose which tests go on it (all by
+  /// default), then open the pickup linked to this day and filled from them.
+  Future<void> _pickup() async {
+    final pickups = pickupHooks.store;
+    final project = store.projectOfDay(day);
+    if (pickups == null || project == null) return;
+    final tests = [...day.samples]..sort((a, b) => a.number.compareTo(b.number));
+    var chosen = tests;
+    if (tests.isNotEmpty) {
+      final on = {for (final t in tests) t.id};
+      final ok = await showFieldDialog<bool>(
+        context,
+        (ctx) => StatefulBuilder(
+          builder: (ctx, setD) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+            const Text('Pickup Request', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            const Muted('Tests on this pickup', size: 15),
+            for (final t in tests)
+              CheckboxListTile(
+                key: ValueKey('pickup-pick-${t.number}'),
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: on.contains(t.id),
+                onChanged: (v) => setD(() => v == true ? on.add(t.id) : on.remove(t.id)),
+                title: Text([t.name, if ((t.mix['mix_id'] ?? '').trim().isNotEmpty) t.mix['mix_id']!.trim(), if (t.truck.trim().isNotEmpty) 'Truck ${t.truck.trim()}'].join(' · '), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+              ),
+            Row(children: [
+              Expanded(child: BigButton('Cancel', style: BtnStyle.outlineInk, onPressed: () => Navigator.pop(ctx, false))),
+              const SizedBox(width: 10),
+              Expanded(child: BigButton('Open', key: const ValueKey('pickup-pick-go'), onPressed: () => on.isEmpty ? null : Navigator.pop(ctx, true))),
+            ]),
+          ]),
+        ),
+      );
+      if (ok != true || !mounted) return;
+      chosen = [for (final t in tests) if (on.contains(t.id)) t];
+    }
+    final pickup = await pickupFromDay(pickups, project, day, chosen);
+    if (!mounted) return;
+    await Navigator.of(context).push(fieldRoute(pks.PickupScreen(store: pickups, pickupId: pickup.id)));
+  }
+
   @override
   Widget build(BuildContext context) {
     final project = store.projectOfDay(day);
@@ -42,7 +123,13 @@ class _DayScreenState extends State<DayScreen> {
       builder: (context, _) {
         final samples = [...day.samples]..sort((a, b) => b.number.compareTo(a.number));
         return FieldPage(children: [
-          TopBar(title: mdy(day.date), subtitle: [if (day.woNumber.isNotEmpty) 'WO ${day.woNumber}', project?.displayName ?? ''].where((x) => x.isNotEmpty).join(' · ')),
+          TopBar(title: dayTitle(project, day), subtitle: [woHeadline(dayWoLabel(day)), project?.name.trim() ?? ''].where((x) => x.isNotEmpty).join(' · ')),
+          // Tap either one to fix the date or type the work order in.
+          Pair(
+            LabeledField(key: const ValueKey('day-edit-date'), label: 'Date', value: mdy(day.date), onTap: _editDay),
+            LabeledField(key: const ValueKey('day-edit-wo'), label: 'Work order', value: woShown(day.woNumber), onTap: _editDay),
+          ),
+          const SizedBox(height: 12),
           for (final s in samples)
             ListRow(
               key: ValueKey('day-sample-${s.number}'),
@@ -78,6 +165,7 @@ class _DayScreenState extends State<DayScreen> {
           BigButton('Day Notes', key: const ValueKey('day-notes'), style: BtnStyle.mint, onPressed: () {
             Navigator.of(context).push(fieldRoute(DayNotesScreen(store: store, day: day)));
           }),
+          if (pickupHooks.store != null) BigButton('Pickup Request', key: const ValueKey('day-pickup'), style: BtnStyle.mint, onPressed: _pickup),
           BigButton('Send to Master', key: const ValueKey('day-send'), style: BtnStyle.slate, busy: store.sending, onPressed: _sendDay),
           if (_banner != null) Banner2(_banner!),
           Align(
@@ -149,7 +237,7 @@ class _DayNotesScreenState extends State<DayNotesScreen> {
     final d = widget.day;
     final project = widget.store.projectOfDay(d);
     return FieldPage(children: [
-      TopBar(title: 'Day Notes', subtitle: [mdy(d.date), if (d.woNumber.isNotEmpty) 'WO ${d.woNumber}', project?.name ?? ''].where((x) => x.isNotEmpty).join(' · ')),
+      TopBar(title: 'Day Notes', subtitle: [mdy(d.date), if (isValidWo(d.woNumber)) normalizeWo(d.woNumber), project?.name ?? ''].where((x) => x.isNotEmpty).join(' · ')),
       LabeledField(
         key: ValueKey('day-notes-text-$_rev'),
         label: 'Notes for this day',
@@ -197,7 +285,7 @@ class RecentlyDeletedSamplesScreen extends StatelessWidget {
       builder: (context, _) {
         final list = [...day.deletedSamples];
         return FieldPage(children: [
-          TopBar(title: 'Recently Deleted', subtitle: [mdy(day.date), if (day.woNumber.isNotEmpty) 'WO ${day.woNumber}'].join(' · ')),
+          TopBar(title: 'Recently Deleted', subtitle: [mdy(day.date), if (isValidWo(day.woNumber)) normalizeWo(day.woNumber)].join(' · ')),
           if (list.isEmpty) const Muted('Nothing in Recently Deleted.', size: 17, top: 20),
           for (final s in list)
             FieldCard(key: ValueKey('deleted-${s.number}'), children: [

@@ -48,7 +48,7 @@ String sampleReportText({required FieldProject project, required FieldDay day, r
   final b = StringBuffer()
     ..writeln('MERK CRETE PRO · CONCRETE SAMPLE')
     ..writeln(project.name)
-    ..writeln([project.number, if (day.woNumber.isNotEmpty) 'WO ${day.woNumber}', mdy(day.date)].where((x) => x.isNotEmpty).join(' · '))
+    ..writeln([project.number, if (sampleWo(day, s).isNotEmpty) sampleWo(day, s), mdy(day.date)].where((x) => x.isNotEmpty).join(' · '))
     ..writeln(s.name)
     ..writeln()
     ..writeln('SAMPLE')
@@ -105,7 +105,7 @@ Map<String, dynamic> sampleHubDetails({
     'schema': 'merk_crete_pro_concrete_sample_v1',
     'source_app': 'MERK Crete Pro',
     'project': {'name': project.name, 'number': project.number},
-    'work_order_number': day.woNumber,
+    'work_order_number': sampleWo(day, s),
     'work_date': isoDay(day.date),
     'sample': {
       'id': s.id,
@@ -170,7 +170,7 @@ Map<String, dynamic> sampleReviewDetails({
   return {
     'schema': 'merk_crete_pro_concrete_sample_review_v1',
     'project': {'name': project.name, 'number': project.number},
-    'work_order_number': day.woNumber,
+    'work_order_number': sampleWo(day, s),
     'work_date': isoDay(day.date),
     'sample': s.name,
     'field_sample_id': info['field_sample_id'],

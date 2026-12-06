@@ -276,7 +276,7 @@ class _SampleScreenState extends State<SampleScreen> {
   Widget _header() {
     return TopBar(
       title: s.name,
-      subtitle: [if (day.woNumber.isNotEmpty) 'WO ${day.woNumber}', mdy(day.date)].join(' · '),
+      subtitle: [woHeadline(woShown(sampleWo(day, s))), mdy(day.date)].join(' · '),
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         Semantics(
           button: true,
@@ -502,6 +502,11 @@ class _SampleScreenState extends State<SampleScreen> {
           LabeledField(label: 'Sample name', value: s.name, readOnly: true),
           const SectionTitle('Details'),
           FieldCard(children: [
+            // Type the work order for this test. Blank uses the day's.
+            LabeledField(key: const ValueKey('s-wo'), label: 'Work order', value: s.woNumber, hint: woShown(day.woNumber), autocorrect: false, capitalization: TextCapitalization.characters, onChanged: (v) {
+              s.woNumber = isValidWo(v) ? normalizeWo(v) : v;
+              store.changed();
+            }),
             LabeledField(key: const ValueKey('s-truck'), label: 'Truck #', value: s.truck, autocorrect: false, onChanged: (v) {
               s.truck = v;
               store.changed();

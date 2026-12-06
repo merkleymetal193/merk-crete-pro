@@ -135,7 +135,7 @@ class _TestInfoScreenState extends State<TestInfoScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return FieldPage(header: TopBar(title: 'Test Info', subtitle: '${s.name} · ${[if (d.woNumber.isNotEmpty) 'WO ${d.woNumber}', mdy(d.date)].join(' · ')}'), children: [
+    return FieldPage(header: TopBar(title: 'Test Info', subtitle: '${s.name} · ${[if (sampleWo(d, s).isNotEmpty) sampleWo(d, s), mdy(d.date)].join(' · ')}'), children: [
       for (final sec in infoSections) ...[
         SectionTitle(sec.title),
         FieldCard(children: [

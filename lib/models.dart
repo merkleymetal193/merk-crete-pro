@@ -156,6 +156,7 @@ class FieldSample {
     this.deletedAt,
     this.queuedAtDelete = false,
     this.hubTouched = false,
+    this.woNumber = '',
     Map<String, String>? carried,
     List<dynamic>? mixMaterials,
   })  : mix = mix ?? {},
@@ -195,6 +196,9 @@ class FieldSample {
   Map<String, String> info;
   String specimenSize;
   List<String> breaks;
+
+  /// Work order typed on this sample; empty = use the day's.
+  String woNumber;
 
   /// Everything the truck ticket reader returned (hub gets all info).
   Map<String, dynamic> ticketRead;
@@ -303,6 +307,7 @@ class FieldSample {
         if (deletedAt != null) 'deletedAt': deletedAt!.toIso8601String(),
         if (queuedAtDelete) 'queuedAtDelete': true,
         if (hubTouched) 'hubTouched': true,
+        if (woNumber.trim().isNotEmpty) 'woNumber': woNumber,
       };
 
   factory FieldSample.fromJson(Map<String, dynamic> j) {
@@ -338,6 +343,7 @@ class FieldSample {
       deletedAt: _dt(j['deletedAt']),
       queuedAtDelete: j['queuedAtDelete'] == true,
       hubTouched: j['hubTouched'] == true,
+      woNumber: _s(j['woNumber']),
     );
   }
 
@@ -373,7 +379,7 @@ String _fnv(String s) {
 
 /// A work date / work session under a project (one work order).
 class FieldDay {
-  FieldDay({required this.id, required this.date, this.woNumber = '', this.workOrderId, this.contractor = '', this.notes = '', this.notesSentHash, List<FieldSample>? samples, List<FieldSample>? deletedSamples, DateTime? createdAt, this.lastSampleNumber = 0})
+  FieldDay({required this.id, required this.date, this.woNumber = '', this.workOrderId, this.contractor = '', this.notes = '', this.notesSentHash, List<FieldSample>? samples, List<FieldSample>? deletedSamples, DateTime? createdAt, this.lastSampleNumber = 0, this.deletedAt, this.notesQueuedAtDelete = false})
       : samples = samples ?? [],
         deletedSamples = deletedSamples ?? [],
         createdAt = createdAt ?? DateTime.now();
@@ -395,6 +401,13 @@ class FieldDay {
   /// number, and its WO-C## field sample ID, is never reused.
   int lastSampleNumber;
 
+  /// Set while the day is in its project's Recently Deleted.
+  DateTime? deletedAt;
+
+  /// Day Notes were waiting to send when the day was moved to Recently
+  /// Deleted; Restore queues them again.
+  bool notesQueuedAtDelete;
+
   int get nextSampleNumber {
     final maxLive = [...samples, ...deletedSamples].fold<int>(0, (m, s) => s.number > m ? s.number : m);
     return (maxLive > lastSampleNumber ? maxLive : lastSampleNumber) + 1;
@@ -412,6 +425,8 @@ class FieldDay {
         if (deletedSamples.isNotEmpty) 'deletedSamples': [for (final s in deletedSamples) s.toJson()],
         'createdAt': createdAt.toIso8601String(),
         'lastSampleNumber': lastSampleNumber,
+        if (deletedAt != null) 'deletedAt': deletedAt!.toIso8601String(),
+        if (notesQueuedAtDelete) 'notesQueuedAtDelete': true,
       };
 
   factory FieldDay.fromJson(Map<String, dynamic> j) => FieldDay(
@@ -426,12 +441,15 @@ class FieldDay {
         deletedSamples: [for (final s in (j['deletedSamples'] as List? ?? const [])) FieldSample.fromJson(Map<String, dynamic>.from(s as Map))],
         createdAt: _dt(j['createdAt']),
         lastSampleNumber: (j['lastSampleNumber'] as num?)?.toInt() ?? 0,
+        deletedAt: _dt(j['deletedAt']),
+        notesQueuedAtDelete: j['notesQueuedAtDelete'] == true,
       );
 }
 
 class FieldProject {
-  FieldProject({required this.id, required this.name, this.number = '', this.hubProjectId, List<FieldDay>? days, DateTime? createdAt, this.deletedAt})
+  FieldProject({required this.id, required this.name, this.number = '', this.hubProjectId, List<FieldDay>? days, List<FieldDay>? deletedDays, DateTime? createdAt, this.deletedAt})
       : days = days ?? [],
+        deletedDays = deletedDays ?? [],
         createdAt = createdAt ?? DateTime.now();
 
   String id;
@@ -439,6 +457,9 @@ class FieldProject {
   String number;
   String? hubProjectId;
   List<FieldDay> days;
+
+  /// Recently Deleted days (long-press a day): restorable, hub untouched.
+  List<FieldDay> deletedDays;
   DateTime createdAt;
   /// Name, or the project number when no name was typed (one is required).
   String get displayName => name.trim().isNotEmpty ? name.trim() : number.trim();
@@ -450,6 +471,7 @@ class FieldProject {
         'number': number,
         'hubProjectId': hubProjectId,
         'days': [for (final d in days) d.toJson()],
+        if (deletedDays.isNotEmpty) 'deletedDays': [for (final d in deletedDays) d.toJson()],
         'createdAt': createdAt.toIso8601String(),
         'deletedAt': deletedAt?.toIso8601String(),
       };
@@ -460,10 +482,76 @@ class FieldProject {
         number: _s(j['number']),
         hubProjectId: j['hubProjectId'] as String?,
         days: [for (final d in (j['days'] as List? ?? const [])) FieldDay.fromJson(Map<String, dynamic>.from(d as Map))],
+        deletedDays: [for (final d in (j['deletedDays'] as List? ?? const [])) FieldDay.fromJson(Map<String, dynamic>.from(d as Map))],
         createdAt: _dt(j['createdAt']),
         deletedAt: _dt(j['deletedAt']),
       );
 }
+
+/// A real work order is only WO + 1 digit, "-", 2 digits, "-", 5 digits
+/// (WO1-26-12345). A zero may stand in for the letter O (W01-26-12345).
+/// Anything else (a dispatch number, a project number and date, free text)
+/// is not a WO yet and shows as Pending. Soft check only: nothing is blocked.
+final _validWo = RegExp(r'^W[O0]\d-\d{2}-\d{5}$', caseSensitive: false);
+bool isValidWo(String wo) => _validWo.hasMatch(wo.trim());
+
+/// A valid WO in its one written form: upper case, with the letter O (never
+/// a zero) after the W, so w01-26-12345 and WO1-26-12345 are the same WO.
+/// Anything that is not a valid WO comes back as typed (trimmed).
+String normalizeWo(String wo) {
+  final t = wo.trim();
+  if (!_validWo.hasMatch(t)) return t;
+  final u = t.toUpperCase();
+  return 'WO${u.substring(2)}';
+}
+
+/// Not a valid WO yet. [projectNumber] is kept so older callers still compile.
+bool isPendingWo(String wo, [String projectNumber = '']) => !isValidWo(wo);
+
+/// What the WO field shows: the number, or Pending until a valid one is typed.
+/// The stored text is only changed to the one written form (see normalizeWo).
+String woShown(String wo, [String projectNumber = '']) => isValidWo(wo) ? normalizeWo(wo) : 'Pending';
+
+/// The WO a sample goes under: its own when typed, else the day's. Empty
+/// (Pending) unless it is a valid WO.
+String sampleWo(FieldDay d, FieldSample s) {
+  final own = s.woNumber.trim();
+  final w = own.isNotEmpty ? own : d.woNumber.trim();
+  return isValidWo(w) ? normalizeWo(w) : '';
+}
+
+/// The day's WO line: each distinct WO its samples go under, Pending when
+/// none has one yet.
+String dayWoLabel(FieldDay d) {
+  if (d.samples.isEmpty) return woShown(d.woNumber);
+  final wos = <String>[];
+  var pending = false;
+  for (final s in d.samples) {
+    final w = sampleWo(d, s);
+    if (w.isEmpty) {
+      pending = true;
+    } else if (!wos.contains(w)) {
+      wos.add(w);
+    }
+  }
+  if (wos.isEmpty) return 'Pending';
+  return [...wos, if (pending) 'Pending'].join(', ');
+}
+
+/// On-screen WO line: "WO Pending" until a valid WO is typed, then the
+/// number itself so it never reads "WO WO3-26-03708". A list that starts
+/// with a valid WO is left as is. Any other non-empty text keeps the
+/// "WO " prefix.
+String woHeadline(String woOrLabel) {
+  final t = woOrLabel.trim();
+  if (t.isEmpty) return '';
+  if (t == 'Pending' || t.startsWith('Pending')) return 'WO $t';
+  if (isValidWo(t.split(',').first.trim())) return t;
+  return 'WO $t';
+}
+
+/// Day rows and headers: date + project number (12/07/26 · 260347.3).
+String dayTitle(FieldProject? p, FieldDay d) => [mdy(d.date), if ((p?.number ?? '').trim().isNotEmpty) p!.number.trim()].join(' · ');
 
 /// 11/28/26
 String mdy(DateTime d) =>

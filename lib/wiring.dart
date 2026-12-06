@@ -19,6 +19,7 @@ void wirePickups(FieldStore store, PickupStore pickups, {Widget Function(pk.Pick
     if (proj == null) return null;
     return (p, proj);
   };
+  pickupHooks.store = pickups;
   pickupHooks.isSent = (id) => store.sentPickups.contains(id);
   pickupHooks.onSend = (p, proj, {bool emailed = false}) async {
     final r = await store.sendPickup(p, proj, emailed: emailed);

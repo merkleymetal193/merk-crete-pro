@@ -15,6 +15,8 @@ class Sample {
     this.sets,
     this.perSet,
     this.castAt,
+    this.testId = '',
+    this.setId = '',
   });
 
   String id;
@@ -23,6 +25,11 @@ class Sample {
   int? sets;
   int? perSet;
   DateTime? castAt;
+
+  /// Set when this sample came from a test on a day (the test's id) and the
+  /// set ID shown for it (the field sample ID). Empty on home-screen pickups.
+  String testId;
+  String setId;
 
   int get total {
     if (sets == null || perSet == null) return 0;
@@ -36,6 +43,8 @@ class Sample {
     sets: sets,
     perSet: perSet,
     castAt: castAt,
+    testId: testId,
+    setId: setId,
   );
 
   Map<String, dynamic> toJson() => {
@@ -45,6 +54,8 @@ class Sample {
     'sets': sets,
     'perSet': perSet,
     'castAt': castAt?.toIso8601String(),
+    if (testId.isNotEmpty) 'testId': testId,
+    if (setId.isNotEmpty) 'setId': setId,
   };
 
   factory Sample.fromJson(Map<String, dynamic> j) => Sample(
@@ -54,6 +65,8 @@ class Sample {
     sets: j['sets'] as int?,
     perSet: j['perSet'] as int?,
     castAt: j['castAt'] == null ? null : DateTime.parse(j['castAt'] as String),
+    testId: (j['testId'] as String?) ?? '',
+    setId: (j['setId'] as String?) ?? '',
   );
 }
 
@@ -147,6 +160,7 @@ class Pickup {
     DateTime? createdAt,
     this.deletedAt,
     this.isSample = false,
+    this.dayId = '',
   }) : date = date ?? DateTime.now(),
        samples = samples ?? [Sample(id: 's1')],
        photos = photos ?? [],
@@ -166,6 +180,10 @@ class Pickup {
   DateTime createdAt;
   DateTime? deletedAt;
   bool isSample;
+
+  /// The tested day (Crete Pro day id) this pickup was opened from. Empty
+  /// for a pickup started on the Pickup home screen.
+  String dayId;
 
   bool get isDeleted => deletedAt != null;
   bool get hasLocation => lat != null && lon != null;
@@ -193,6 +211,7 @@ class Pickup {
     'createdAt': createdAt.toIso8601String(),
     'deletedAt': deletedAt?.toIso8601String(),
     'isSample': isSample,
+    if (dayId.isNotEmpty) 'dayId': dayId,
   };
 
   factory Pickup.fromJson(Map<String, dynamic> j) => Pickup(
@@ -220,6 +239,7 @@ class Pickup {
         ? null
         : DateTime.parse(j['deletedAt'] as String),
     isSample: j['isSample'] as bool? ?? false,
+    dayId: (j['dayId'] as String?) ?? '',
   );
 }
 

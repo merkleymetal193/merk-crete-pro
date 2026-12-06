@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../models.dart';
 import '../theme.dart';
 
 /// A work order from Master, as the inspector sees it (hub RLS already limits
@@ -123,7 +124,7 @@ Future<MasterWorkOrder?> pickMasterWorkOrder(BuildContext context) {
                 ),
                 for (final w in list)
                   ListTile(
-                    title: Text('WO ${w.number}', style: const TextStyle(color: MerkColors.ink)),
+                    title: Text(woHeadline(woShown(w.number)), style: const TextStyle(color: MerkColors.ink)),
                     subtitle: Text(
                       [
                         'Project ${w.projectNumber}',

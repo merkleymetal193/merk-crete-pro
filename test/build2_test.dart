@@ -134,8 +134,8 @@ void main() {
     final id2 = effectiveInfo(s2, 'field_sample_id', day: f.day);
     await f.store.deleteSample(f.day, s2);
     final s3 = await f.store.addSample(f.day);
-    expect(id2, 'W01-26-31540-C02');
-    expect(effectiveInfo(s3, 'field_sample_id', day: f.day), 'W01-26-31540-C03');
+    expect(id2, 'WO1-26-31540-C02');
+    expect(effectiveInfo(s3, 'field_sample_id', day: f.day), 'WO1-26-31540-C03');
     final back = FieldDay.fromJson(jsonDecode(jsonEncode(f.day.toJson())) as Map<String, dynamic>);
     expect(back.nextSampleNumber, 4);
   });

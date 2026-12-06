@@ -4,6 +4,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'models.dart';
+import '../models.dart' show woHeadline;
 import 'share_out.dart';
 import 'store.dart';
 import 'decimal_input.dart';
@@ -366,7 +367,7 @@ class _PickupScreenState extends State<PickupScreen> {
                           ),
                           Text(
                             [
-                              if (p.workOrder.isNotEmpty) 'WO ${p.workOrder}',
+                              if (p.workOrder.isNotEmpty) woHeadline(p.workOrder),
                               shortDate(p.date),
                             ].join('  •  '),
                             style: const TextStyle(
@@ -421,7 +422,7 @@ class _PickupScreenState extends State<PickupScreen> {
                                   controller: _workOrder,
                                   onChanged: (_) => _save(),
                                   style: _fieldStyle,
-                                  decoration: merkInputDecoration(),
+                                  decoration: merkInputDecoration(hint: p.dayId.isEmpty ? null : 'Pending'),
                                 ),
                                 const SizedBox(height: 10),
                                 const MerkLabel('Date'),
@@ -814,7 +815,7 @@ class _SampleCard extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  'Sample ${index + 1}',
+                  'Sample ${index + 1}${sample.setId.isEmpty ? '' : ' · ${sample.setId}'}',
                   style: const TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.w700,

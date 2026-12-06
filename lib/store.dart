@@ -341,6 +341,96 @@ class FieldStore extends ChangeNotifier {
         }
       });
 
+  // ---------- day edit / delete ----------
+
+  /// Edit a day's date and work order (Day screen). Anything already in
+  /// Master is sent again (same rows, never a second copy) so Master gets the
+  /// fixed date / WO. The day keeps its Master work order (the project / day
+  /// row); the WO typed here is the inspector's and goes in the test details.
+  Future<void> editDay(FieldDay d, {required DateTime date, required String woNumber}) => _serial(() async {
+        final newDate = DateTime(date.year, date.month, date.day);
+        final wo = normalizeWo(woNumber);
+        final dateChanged = isoDay(newDate) != isoDay(d.date);
+        final woChanged = wo != d.woNumber.trim();
+        if (!dateChanged && !woChanged) return;
+        d.date = newDate;
+        d.woNumber = wo;
+        for (final s in d.samples) {
+          if (s.sentHash != null || s.hubTouched) _queue('sample', s.id, 'edited');
+        }
+        if (d.notesSentHash != null) _queue('daynotes', d.id, 'edited');
+        await changed();
+      });
+
+  /// Long-press a day, first choice: move it to the project's Recently
+  /// Deleted. The phone keeps it and Master keeps what was sent; anything
+  /// waiting to send is held and queued again on Restore.
+  Future<void> moveDayToRecentlyDeleted(FieldProject p, FieldDay d) => _serial(() async {
+        for (final s in d.samples) {
+          if (outbox.any((o) => o.kind == 'sample' && o.id == s.id)) s.queuedAtDelete = true;
+          outbox.removeWhere((o) => o.kind == 'sample' && o.id == s.id);
+        }
+        d.notesQueuedAtDelete = outbox.any((o) => o.kind == 'daynotes' && o.id == d.id);
+        outbox.removeWhere((o) => o.kind == 'daynotes' && o.id == d.id);
+        p.days.remove(d);
+        d.deletedAt = DateTime.now();
+        p.deletedDays
+          ..remove(d)
+          ..insert(0, d);
+        await changed();
+      });
+
+  /// Recently Deleted → Restore a day.
+  Future<void> restoreDay(FieldProject p, FieldDay d) => _serial(() async {
+        p.deletedDays.remove(d);
+        d.deletedAt = null;
+        if (!p.days.contains(d)) p.days.add(d);
+        for (final s in d.samples) {
+          if (s.queuedAtDelete) _queue('sample', s.id, 'restored');
+          s.queuedAtDelete = false;
+        }
+        if (d.notesQueuedAtDelete) _queue('daynotes', d.id, 'restored');
+        d.notesQueuedAtDelete = false;
+        await changed();
+      });
+
+  /// Delete a day permanently: every sample on it goes the same way as Delete
+  /// permanently on a sample (removed from Master and Review too, through the
+  /// offline-safe queue), and so do the day's notes in Master.
+  Future<SendOutcome> deleteDayPermanently(FieldProject p, FieldDay d) async {
+    var queued = 0;
+    SendError? err;
+    for (final s in [...d.samples, ...d.deletedSamples]) {
+      final r = await deleteSample(d, s);
+      queued += r.queued;
+      err ??= r.error;
+    }
+    return _serial(() async {
+      p.days.remove(d);
+      p.deletedDays.remove(d);
+      outbox.removeWhere((o) => o.kind == 'daynotes' && o.id == d.id);
+      if (d.notesSentHash == null) {
+        await changed();
+        return SendOutcome(queued: queued, error: err);
+      }
+      if (!hub.signedIn) {
+        _queue('notesdelete', d.id, 'signIn');
+        await changed();
+        return SendOutcome(queued: queued + 1, error: err ?? const SendError(SendFail.signIn));
+      }
+      try {
+        await hub.deleteRows(['daynotes-${d.id}']);
+        await changed();
+        return SendOutcome(queued: queued, error: err);
+      } catch (e) {
+        final e2 = classifyError(e);
+        _queue('notesdelete', d.id, e2.reason.name);
+        await changed();
+        return SendOutcome(queued: queued + 1, error: err ?? e2);
+      }
+    });
+  }
+
   /// A deleted sample's hub rows (full + Review) and its uploaded pictures.
   Future<void> _deleteSampleFromHub(String sampleId) async {
     await hub.deleteRows(sampleTestKeys(sampleId));
@@ -515,7 +605,7 @@ class FieldStore extends ChangeNotifier {
         details: {
           'schema': 'merk_crete_pro_day_notes_v1',
           'project': {'name': p.name, 'number': p.number},
-          'work_order_number': d.woNumber,
+          'work_order_number': isValidWo(d.woNumber) ? normalizeWo(d.woNumber) : '',
           'work_date': isoDay(d.date),
           'notes': d.notes,
         },
@@ -650,6 +740,8 @@ class FieldStore extends ChangeNotifier {
               await _sendDayNotesNow(loc.project, loc.day);
             } else if (o.kind == 'delete') {
               await _deleteSampleFromHub(o.id);
+            } else if (o.kind == 'notesdelete') {
+              await hub.deleteRows(['daynotes-${o.id}']);
             } else if (o.kind == 'pickupdelete') {
               await hub.deleteRows(['pickup-${o.id}']);
             } else if (o.kind == 'pickup') {
@@ -685,7 +777,9 @@ class FieldStore extends ChangeNotifier {
   (pk.Pickup, pk.Project)? Function(String pickupId)? pickupLookup;
 
   Future<void> _sendPickupNow(pk.Pickup pickup, pk.Project project) async {
-    final target = await hub.resolve(woNumber: pickup.workOrder, requireWorkOrder: false);
+    // Opened from a day: it goes on that day's Master work order, like the tests.
+    final day = pickup.dayId.isEmpty ? null : _dayById(pickup.dayId);
+    final target = await hub.resolve(workOrderId: day?.workOrderId, woNumber: pickup.workOrder, requireWorkOrder: false);
     await hub.upsert(
       target,
       HubRecord(
@@ -696,6 +790,11 @@ class FieldStore extends ChangeNotifier {
           'schema': 'merk_crete_pro_pickup_request_v1',
           'project': {'name': project.name, 'number': project.number},
           ...pickup.toJson(),
+          if (pickup.dayId.isNotEmpty) ...{
+            'day_id': pickup.dayId,
+            'work_order_number': isValidWo(pickup.workOrder) ? normalizeWo(pickup.workOrder) : '',
+            'work_date': isoDay(pickup.date),
+          },
           'route': pickupRoutes[pickup.id] ?? const [],
           'report_text': pkr.buildReport(pickup: pickup, project: project),
           'total_cylinders': pickup.totalCylinders,
@@ -705,6 +804,15 @@ class FieldStore extends ChangeNotifier {
     );
     confirmPickup(pickup, DateTime.now());
     sentPickups.add(pickup.id);
+  }
+
+  FieldDay? _dayById(String id) {
+    for (final p in projects) {
+      for (final d in p.days) {
+        if (d.id == id) return d;
+      }
+    }
+    return null;
   }
 
   /// Traced pickup routes (lat/lon points), by pickup id.
@@ -742,11 +850,24 @@ class FieldStore extends ChangeNotifier {
   /// "Pickup request sent: confirmed · date time" goes on every sample of
   /// the day with this work order (cast before the pickup was sent).
   void confirmPickup(pk.Pickup pickup, DateTime at) {
-    final wo = pickup.workOrder.trim().toLowerCase();
+    if (pickup.dayId.isNotEmpty) {
+      // Opened from a day: only the tests on this pickup get the line.
+      final ids = {for (final s in pickup.samples) s.testId};
+      final d = _dayById(pickup.dayId);
+      for (final s in d?.samples ?? const <FieldSample>[]) {
+        if (!ids.contains(s.id) || s.pickupConfirmedAt != null) continue;
+        final cast = s.times[TruckTime.cast] ?? s.times[TruckTime.sampled] ?? s.createdAt;
+        if (cast.isAfter(at)) continue;
+        s.pickupConfirmedAt = at;
+        if (s.sentHash != null) _queue('sample', s.id, 'pickup');
+      }
+      return;
+    }
+    final wo = normalizeWo(pickup.workOrder).toLowerCase();
     for (final p in projects) {
       for (final d in p.days) {
         final match = wo.isNotEmpty
-            ? d.woNumber.trim().toLowerCase() == wo
+            ? normalizeWo(d.woNumber).toLowerCase() == wo
             : (p.name.trim().toLowerCase() == pickup.jobSite.trim().toLowerCase() && isoDay(d.date) == isoDay(pickup.date));
         if (!match) continue;
         for (final s in d.samples) {

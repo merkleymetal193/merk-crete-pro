@@ -105,13 +105,17 @@ Future<FieldDay> openWorkOrderDay(FieldStore store, MasterWorkOrder wo) async {
   }
   project ??= await store.addProject(name: wo.projectName.isEmpty ? 'Project ${wo.projectNumber}' : wo.projectName, number: wo.projectNumber, hubProjectId: wo.projectId);
   project.hubProjectId ??= wo.projectId;
+  // Only a real WO (WO1-26-12345) goes in the WO field; a dispatch number or
+  // a project number + date is Pending until the inspector types the real one.
+  final pending = isPendingWo(wo.number);
   for (final d in project.days) {
     if (d.workOrderId == wo.id || (d.woNumber.isNotEmpty && d.woNumber == wo.number)) {
       d.workOrderId ??= wo.id;
       if (d.contractor.isEmpty) d.contractor = wo.contractor;
+      if (pending && d.woNumber == wo.number) d.woNumber = '';
       await store.changed();
       return d;
     }
   }
-  return store.addDay(project, date: wo.workDate ?? DateTime.now(), woNumber: wo.number, workOrderId: wo.id, contractor: wo.contractor);
+  return store.addDay(project, date: wo.workDate ?? DateTime.now(), woNumber: pending ? '' : wo.number, workOrderId: wo.id, contractor: wo.contractor);
 }

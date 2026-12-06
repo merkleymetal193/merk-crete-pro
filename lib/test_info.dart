@@ -129,7 +129,7 @@ String autoInfo(FieldSample s, String key, {required FieldDay day, String measur
 
   switch (key) {
     case 'field_sample_id':
-      final wo = day.woNumber.trim();
+      final wo = sampleWo(day, s);
       return wo.isEmpty ? '' : '$wo-C${s.number.toString().padLeft(2, '0')}';
     case 'ticket':
       return tk('ticket_number');

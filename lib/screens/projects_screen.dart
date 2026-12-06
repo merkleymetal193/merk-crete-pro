@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models.dart';
 import '../store.dart';
+import '../theme.dart';
 import '../widgets/common.dart';
 import 'day_screen.dart';
 
@@ -107,8 +108,23 @@ class ProjectDaysScreen extends StatelessWidget {
       ),
     );
     if (ok != true || !context.mounted) return;
-    final d = await store.addDay(project, date: date, woNumber: wo);
+    final d = await store.addDay(project, date: date, woNumber: normalizeWo(wo));
     if (context.mounted) Navigator.of(context).push(fieldRoute(DayScreen(store: store, day: d)));
+  }
+
+  /// Long-press a day: same choice as Delete Sample (Recently Deleted first).
+  Future<void> _deleteDay(BuildContext context, FieldDay d) async {
+    final inMaster = d.samples.any((s) => s.sentAt != null || s.hubTouched) || d.notesSentHash != null;
+    final choice = await askSampleDelete(context, title: 'Delete ${dayTitle(project, d)}?', inMaster: inMaster);
+    if (choice == null || !context.mounted) return;
+    if (choice == SampleDeleteChoice.recentlyDeleted) {
+      await store.moveDayToRecentlyDeleted(project, d);
+      if (context.mounted) toast(context, 'Moved to Recently Deleted.');
+      return;
+    }
+    final r = await store.deleteDayPermanently(project, d);
+    final t = permanentDeleteToast(r);
+    if (t != null && context.mounted) toast(context, t);
   }
 
   @override
@@ -122,11 +138,75 @@ class ProjectDaysScreen extends StatelessWidget {
         if (project.days.isEmpty) const Muted('No days yet.', size: 15),
         for (final d in store.daysNewestFirst(project))
           ListRow(
-            title: mdy(d.date),
-            lines: ['${d.woNumber.isEmpty ? '' : 'WO ${d.woNumber} · '}${d.samples.length} ${d.samples.length == 1 ? 'sample' : 'samples'}'],
+            key: ValueKey('day-row-${d.id}'),
+            title: dayTitle(project, d),
+            lines: ['${woHeadline(dayWoLabel(d))} · ${d.samples.length} ${d.samples.length == 1 ? 'sample' : 'samples'}'],
             onTap: () => Navigator.of(context).push(fieldRoute(DayScreen(store: store, day: d))),
+            onLongPress: () => _deleteDay(context, d),
           ),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            key: const ValueKey('days-recently-deleted'),
+            onPressed: () => Navigator.of(context).push(fieldRoute(RecentlyDeletedDaysScreen(store: store, project: project))),
+            child: Text(
+              project.deletedDays.isEmpty ? 'Recently Deleted' : 'Recently Deleted (${project.deletedDays.length})',
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: MerkColors.accent),
+            ),
+          ),
+        ),
       ]),
+    );
+  }
+}
+
+/// A project's Recently Deleted days: Restore, or Delete forever.
+class RecentlyDeletedDaysScreen extends StatelessWidget {
+  const RecentlyDeletedDaysScreen({super.key, required this.store, required this.project});
+  final FieldStore store;
+  final FieldProject project;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final list = [...project.deletedDays];
+        return FieldPage(children: [
+          TopBar(title: 'Recently Deleted', subtitle: project.displayName),
+          if (list.isEmpty) const Muted('Nothing in Recently Deleted.', size: 17, top: 20),
+          for (final d in list)
+            FieldCard(key: ValueKey('deleted-day-${d.id}'), children: [
+              const SizedBox(height: 8),
+              Text(dayTitle(project, d), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+              Muted([woHeadline(dayWoLabel(d)), '${d.samples.length} ${d.samples.length == 1 ? 'sample' : 'samples'}', if (d.samples.any((s) => s.sentAt != null)) 'In Master'].join(' · '), size: 15),
+              Wrap(spacing: 8, children: [
+                TextButton(
+                  key: ValueKey('restore-day-${d.id}'),
+                  onPressed: () async {
+                    await store.restoreDay(project, d);
+                    if (context.mounted) toast(context, 'Restored ${mdy(d.date)}.');
+                  },
+                  child: const Text('Restore', style: TextStyle(fontWeight: FontWeight.w700, color: MerkColors.accent)),
+                ),
+                TextButton(
+                  key: ValueKey('forever-day-${d.id}'),
+                  onPressed: () async {
+                    final inMaster = d.samples.any((s) => s.sentAt != null || s.hubTouched) || d.notesSentHash != null;
+                    final ok = await confirm(context,
+                        title: 'Delete ${dayTitle(project, d)} forever?',
+                        body: inMaster ? 'Its samples are also removed from Master and Review. This cannot be undone.' : 'This cannot be undone.');
+                    if (!ok) return;
+                    final r = await store.deleteDayPermanently(project, d);
+                    final t = permanentDeleteToast(r);
+                    if (t != null && context.mounted) toast(context, t);
+                  },
+                  child: const Text('Delete forever', style: TextStyle(fontWeight: FontWeight.w700, color: MerkColors.ink)),
+                ),
+              ]),
+            ]),
+        ]);
+      },
     );
   }
 }

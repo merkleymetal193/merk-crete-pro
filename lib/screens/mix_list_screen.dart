@@ -21,9 +21,10 @@ class MixListScreen extends StatelessWidget {
       nav.pop();
       final fields = mixFieldsFromRead(read);
       final rel = await store.savePhoto(jpeg, 'mix_design.jpg');
-      final m = SavedMix(id: newFieldId(), fields: fields, materials: read['materials'] is List ? read['materials'] as List : const [], sourceFile: doc.name, photoPath: rel);
+      // One name, one mix: the same name updates the mix you already have.
+      final r = mixForUpload(store.mixes, fields, materials: read['materials'] is List ? read['materials'] as List : const [], sourceFile: doc.name, photoPath: rel);
       if (!context.mounted) return;
-      nav.push(fieldRoute(MixFormScreen(store: store, mix: m, isNew: true, upload: UploadInfo(doc.name, fields.length, rel))));
+      nav.push(fieldRoute(MixFormScreen(store: store, mix: r.mix, isNew: !r.matched, upload: UploadInfo(doc.name, fields.length, rel))));
     } catch (e) {
       nav.pop();
       if (context.mounted) toast(context, readErrorText(e));
