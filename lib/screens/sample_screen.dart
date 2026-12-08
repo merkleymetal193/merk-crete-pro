@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../ambient_temp.dart';
 import '../flic/flic_ui.dart';
 import '../hub/doc_read.dart';
 import '../hub/ticket_reader.dart';
@@ -15,6 +16,7 @@ import '../widgets/time_edit.dart';
 import 'day_screen.dart';
 import 'measure_screen.dart';
 import 'mix_form_screen.dart';
+import '../test_info.dart';
 import 'test_info_screen.dart';
 
 class SampleScreen extends StatefulWidget {
@@ -234,11 +236,18 @@ class _SampleScreenState extends State<SampleScreen> {
   }
 
   Future<void> _saveTicketAsMix() async {
+    SavedMix m;
     if (s.mix.isEmpty && s.ticketRead.isEmpty) {
-      toast(context, 'Upload the truck ticket first.');
-      return;
+      // No ticket: use the mix typed in Test Info, when there is one.
+      final typed = typedMixFields(s, day: day);
+      if (typed.isEmpty) {
+        toast(context, 'Upload the truck ticket first.');
+        return;
+      }
+      m = SavedMix(id: newFieldId(), fields: typed);
+    } else {
+      m = SavedMix(id: newFieldId(), fields: Map.of(s.mix), sourceFile: 'truck ticket');
     }
-    final m = SavedMix(id: newFieldId(), fields: Map.of(s.mix), sourceFile: 'truck ticket');
     await Navigator.of(context).push(fieldRoute(MixFormScreen(
       store: store,
       mix: m,
@@ -260,6 +269,20 @@ class _SampleScreenState extends State<SampleScreen> {
     await store.changed();
     if (mounted) setState(() {});
   }
+
+  /// "Copy load info?" Yes / No. Yes = today's carry-over, No = blank sample.
+  /// Null when dismissed.
+  Future<bool?> _askCopyLoadInfo() => showFieldDialog<bool>(
+        context,
+        (ctx) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          const Text('Copy load info?', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+          Row(children: [
+            Expanded(child: BigButton('No', key: const ValueKey('copy-no'), style: BtnStyle.outlineInk, onPressed: () => Navigator.pop(ctx, false))),
+            const SizedBox(width: 10),
+            Expanded(child: BigButton('Yes', key: const ValueKey('copy-yes'), onPressed: () => Navigator.pop(ctx, true))),
+          ]),
+        ]),
+      );
 
   // ---------- bottom tiles ----------
 
@@ -356,7 +379,56 @@ class _SampleScreenState extends State<SampleScreen> {
         Row(children: [Expanded(child: AspectRatio(aspectRatio: 1.55, child: tiles[2])), const SizedBox(width: 8), Expanded(child: AspectRatio(aspectRatio: 1.55, child: tiles[3]))]),
       ]);
 
+  bool _ambientBusy = false;
+
+  /// Small refresh button by Ambient temp: the temperature here, right now,
+  /// replaces the box. On any trouble the box is left as it is, silently.
+  Future<void> _refreshAmbient() async {
+    if (_ambientBusy) return;
+    setState(() => _ambientBusy = true);
+    try {
+      final t = await ambientTempNow();
+      if (t != null && t.isNotEmpty) {
+        s.results[ResultField.ambient] = t;
+        await store.changed();
+      }
+    } catch (_) {
+      // Leave the box unchanged.
+    } finally {
+      if (mounted) setState(() => _ambientBusy = false);
+    }
+  }
+
+  Widget _ambientRefreshButton() => Semantics(
+        button: true,
+        label: 'Refresh ambient temp',
+        child: InkWell(
+          key: const ValueKey('ambient-refresh'),
+          customBorder: const CircleBorder(),
+          onTap: _refreshAmbient,
+          child: Container(
+            width: 28,
+            height: 28,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(color: MerkColors.mintButton, shape: BoxShape.circle, border: Border.all(color: MerkColors.accent, width: 1.5)),
+            child: _ambientBusy
+                ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.refresh, color: MerkColors.accent, size: 18),
+          ),
+        ),
+      );
+
   Widget _resultField(ResultField f) {
+    if (f == ResultField.ambient) {
+      return Stack(children: [
+        _resultFieldBox(f),
+        Positioned(right: 2, top: 2, child: _ambientRefreshButton()),
+      ]);
+    }
+    return _resultFieldBox(f);
+  }
+
+  Widget _resultFieldBox(ResultField f) {
     final listening = _listening == f;
     return _HoldBox(
       key: ValueKey('hold-${f.name}'),
@@ -546,7 +618,10 @@ class _SampleScreenState extends State<SampleScreen> {
           const SectionTitle('Sample tiles'),
           _grid([
             _bottomTile('New Sample', MerkColors.accent, Colors.white, key: const ValueKey('tile-new'), onTap: () async {
-              final n = await store.addSample(day);
+              // The day already has this sample: ask whether to copy its load info.
+              final copy = await _askCopyLoadInfo();
+              if (copy == null || !mounted) return;
+              final n = await store.addSample(day, copyLoadInfo: copy);
               if (context.mounted) Navigator.of(context).pushReplacement(fieldRoute(SampleScreen(store: store, day: day, sample: n, reader: widget.reader)));
             }),
             _bottomTile('Delete Sample', Colors.white, MerkColors.ink, side: const BorderSide(color: MerkColors.ink, width: 2), key: const ValueKey('tile-delete'), onTap: () async {

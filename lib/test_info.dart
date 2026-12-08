@@ -85,6 +85,7 @@ const infoDefaults = {
   'slump_method': 'ASTM C143',
   'air_method': 'ASTM C231 Pressure',
   'test_method': 'ASTM C39 Compressive strength',
+  'specification': 'General Concrete',
 };
 
 /// Fields copied from the previous sample of the same day when a new sample
@@ -465,3 +466,23 @@ String breaksLabel(FieldSample s) => '${s.specimenSize} - ${s.breaks.join(', ')}
 
 String specimenCount(FieldSample s) => s.info.containsKey('specimens_count') ? s.info['specimens_count']! : '${s.breaks.length}';
 
+
+/// Mix fields for "Save ticket to a saved mix" when no ticket was uploaded
+/// but the mix was typed in Test Info (the mixToInfo mapping, reversed).
+/// Only what Test Info shows is used; nothing is invented. The typed Mix
+/// text goes to Mix ID, or is split into Mix ID · official name when it is
+/// written that way (as the Mix line shows a saved mix).
+Map<String, String> typedMixFields(FieldSample s, {required FieldDay day}) {
+  final out = <String, String>{};
+  final mixText = effectiveInfo(s, 'mix', day: day).trim();
+  if (mixText.isNotEmpty) {
+    final parts = mixText.split(' · ');
+    out['mix_id'] = parts.first.trim();
+    if (parts.length > 1) out['official_name'] = parts.sublist(1).join(' · ').trim();
+  }
+  for (final e in mixToInfo.entries) {
+    final v = effectiveInfo(s, e.value, day: day).trim();
+    if (v.isNotEmpty) out[e.key] = v;
+  }
+  return out;
+}

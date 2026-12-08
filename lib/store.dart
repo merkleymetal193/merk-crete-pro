@@ -9,8 +9,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'flic/flic_service.dart';
 import 'hub/field_hub.dart';
 import 'models.dart';
+import 'pickup/hooks.dart';
 import 'pickup/models.dart' as pk;
 import 'pickup/report.dart' as pkr;
+import 'pickup/share_out.dart' show renderMapCard;
 import 'report.dart';
 import 'test_info.dart';
 import 'voice/voice_engine.dart';
@@ -241,11 +243,13 @@ class FieldStore extends ChangeNotifier {
     return d;
   }
 
-  Future<FieldSample> addSample(FieldDay d) async {
+  /// [copyLoadInfo] false: a fully blank sample (New Sample tile, "Copy load
+  /// info?" answered No). True (default): today's carry-over, unchanged.
+  Future<FieldSample> addSample(FieldDay d, {bool copyLoadInfo = true}) async {
     final s = FieldSample(id: newFieldId(), number: d.nextSampleNumber);
     d.lastSampleNumber = s.number;
     // Carry over the things that stay the same all day.
-    final prev = d.samples.isEmpty ? null : (d.samples.toList()..sort((a, b) => b.number.compareTo(a.number))).first;
+    final prev = !copyLoadInfo || d.samples.isEmpty ? null : (d.samples.toList()..sort((a, b) => b.number.compareTo(a.number))).first;
     if (prev != null) {
       for (final k in stickyInfoKeys) {
         if (prev.info.containsKey(k)) s.info[k] = prev.info[k]!;
@@ -780,6 +784,7 @@ class FieldStore extends ChangeNotifier {
     // Opened from a day: it goes on that day's Master work order, like the tests.
     final day = pickup.dayId.isEmpty ? null : _dayById(pickup.dayId);
     final target = await hub.resolve(workOrderId: day?.workOrderId, woNumber: pickup.workOrder, requireWorkOrder: false);
+    final pictures = await _uploadPickupPictures(target, pickup);
     await hub.upsert(
       target,
       HubRecord(
@@ -790,6 +795,7 @@ class FieldStore extends ChangeNotifier {
           'schema': 'merk_crete_pro_pickup_request_v1',
           'project': {'name': project.name, 'number': project.number},
           ...pickup.toJson(),
+          ...pictures,
           if (pickup.dayId.isNotEmpty) ...{
             'day_id': pickup.dayId,
             'work_order_number': isValidWo(pickup.workOrder) ? normalizeWo(pickup.workOrder) : '',
@@ -804,6 +810,69 @@ class FieldStore extends ChangeNotifier {
     );
     confirmPickup(pickup, DateTime.now());
     sentPickups.add(pickup.id);
+  }
+
+  /// The pickup's photos, its map picture (pin) and its traced route picture
+  /// go to the hub's file store, the same for a pickup made from the Pickup
+  /// screen or from a day. Returns the hub paths to put on the pickup row
+  /// (empty when there is nowhere to put files yet). No signal / signed out
+  /// stops the whole send so it is retried; any other picture trouble never
+  /// stops the request itself from reaching the hub.
+  Future<Map<String, dynamic>> _uploadPickupPictures(HubTarget target, pk.Pickup pickup) async {
+    final out = <String, dynamic>{};
+    if (target.projectId == null) return out;
+    try {
+      final photos = <Map<String, dynamic>>[];
+      for (var i = 0; i < pickup.photos.length; i++) {
+        final ph = pickup.photos[i];
+        final entry = <String, dynamic>{...ph.toJson()};
+        final bytes = await _pickupPhotoBytes(ph);
+        if (bytes != null) {
+          entry['hub_path'] = await hub.uploadFile(
+            target,
+            'crete-pro-pickup-${pickup.id}-photo-${i + 1}.jpg',
+            HubFile(name: ph.name, bytes: bytes, mime: 'image/jpeg', note: 'MERK Crete Pro pickup photo · ${pickup.title}'),
+          );
+        }
+        photos.add(entry);
+        out['photos'] = photos;
+      }
+      if (pickup.hasLocation) {
+        final map = await renderMapCard(lat: pickup.lat!, lon: pickup.lon!);
+        out['map_image'] = await hub.uploadFile(
+          target,
+          'crete-pro-pickup-${pickup.id}-map.png',
+          HubFile(name: 'pickup-map.png', bytes: map, mime: 'image/png', note: 'MERK Crete Pro pickup map · ${pickup.title}'),
+        );
+      }
+      final route = await pickupHooks.routeImage?.call(pickup);
+      if (route != null && route.isNotEmpty) {
+        out['route_image'] = await hub.uploadFile(
+          target,
+          'crete-pro-pickup-${pickup.id}-route.png',
+          HubFile(name: 'pickup-route.png', bytes: route, mime: 'image/png', note: 'MERK Crete Pro pickup route · ${pickup.title}'),
+        );
+      }
+    } catch (e) {
+      final err = classifyError(e);
+      if (err.reason == SendFail.offline || err.reason == SendFail.signIn) throw err;
+    }
+    return out;
+  }
+
+  /// A pickup photo's bytes: in memory, else from its file on the phone
+  /// (`pickup_photos/<id>.jpg`, same documents folder the pickup store uses).
+  Future<Uint8List?> _pickupPhotoBytes(pk.PickupPhoto ph) async {
+    if (ph.hasBytes) return Uint8List.fromList(ph.bytes!);
+    final rel = ph.relativePath;
+    if (rel == null || rel.isEmpty) return null;
+    try {
+      final docs = await _docs();
+      final f = rel.startsWith('/') ? File('${docs.path}/${rel.split('/').last}') : File('${docs.path}/$rel');
+      return f.existsSync() ? await f.readAsBytes() : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   FieldDay? _dayById(String id) {

@@ -128,9 +128,9 @@ void main() {
   });
 
   group('existing-field auto-fill from the ticket', () {
-    test('time_arrived fills the sample arrived time when it is blank', () {
+    test('a ticket never fills the Arrived time (the inspector taps it); batched time still fills', () {
       final s = applied(fx('real/national_273983_b'));
-      expect(s.times[TruckTime.arrived], DateTime(2026, 11, 25, 10, 0));
+      expect(s.times[TruckTime.arrived], isNull);
       expect(s.batchedAt, DateTime(2026, 11, 25, 9, 21));
       expect(s.truck, '20054');
       expect(s.load, '1');
@@ -141,9 +141,9 @@ void main() {
       expect(effectiveInfo(s, 'cumulative_yd3', day: day), '9');
     });
 
-    test('time_arrived from concrete_ticket fixture (7:42 AM) fills arrived', () {
+    test('time_arrived printed on the concrete_ticket fixture (7:42 AM) is left alone', () {
       final s = applied(fx('concrete_ticket'), date: DateTime(2026, 11, 28));
-      expect(s.times[TruckTime.arrived], DateTime(2026, 11, 28, 7, 42));
+      expect(s.times[TruckTime.arrived], isNull);
       expect(s.batchedAt, DateTime(2026, 11, 28, 7, 24));
     });
 
@@ -158,7 +158,7 @@ void main() {
       final t = withFields(fx('real/national_273983_b'), {'time_loaded': '9:30'});
       final s = applied(t);
       expect(s.batchedAt, DateTime(2026, 11, 25, 9, 21));
-      expect(s.times[TruckTime.arrived], DateTime(2026, 11, 25, 10, 0));
+      expect(s.times[TruckTime.arrived], isNull);
     });
 
     test('time_loaded fills batchedAt when time_batched is blank', () {

@@ -205,11 +205,7 @@ int applyTicketToSample(FieldSample s, Map<String, dynamic> result, {required Da
     s.batchedAt = when;
     n++;
   }
-  final arrived = parseTicketDateTime(_first(f, ['date']), _first(f, ['time_arrived', 'arrived', 'time_arrival']), fallbackDay: dayDate);
-  if (s.times[TruckTime.arrived] == null && arrived != null) {
-    s.times[TruckTime.arrived] = arrived;
-    n++;
-  }
+  // Arrived is the timeline tile the inspector taps himself: a ticket never fills it.
   final mixId = _first(f, ['mix_id', 'mix_design_number', 'mix_number']);
   // A ticket for a different mix replaces the mix on the sample (it is
   // usually one copied from the last sample). Never kept silently.
