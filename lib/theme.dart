@@ -184,7 +184,7 @@ class MerkHeader extends StatelessWidget {
               Expanded(
                 child: Text(title, style: merkTitleStyle),
               ),
-              if (trailing != null) trailing!,
+              ?trailing,
             ],
           ),
           if (subtitle != null)

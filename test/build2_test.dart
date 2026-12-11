@@ -5,8 +5,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:merk_field/flic/flic_hardware.dart';
-import 'package:merk_field/flic/flic_service.dart';
+import 'package:merk_field/remote/remote_hardware.dart';
+import 'package:merk_field/remote/remote_service.dart';
 import 'package:merk_field/hub/field_hub.dart';
 import 'package:merk_field/hub/ticket_reader.dart';
 import 'package:merk_field/models.dart';
@@ -19,10 +19,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support.dart';
 
-class _Hw extends FlicHardware {
-  late FlicEvents events;
+class _Hw extends RemoteHardware {
+  late RemoteEvents events;
   @override
-  Future<void> init(FlicEvents events) async => this.events = events;
+  Future<void> init(RemoteEvents events) async => this.events = events;
   @override
   Future<List<String>> knownButtons() async => ['b1'];
   @override
@@ -173,32 +173,32 @@ void main() {
     expect(f.hub.count('concrete_sample'), 1);
   });
 
-  test('L1 a queued Flic click re-stamps at the real press time; L2 all-stamped feedback', () async {
+  test('L1 a queued Bluetooth remote click re-stamps at the real press time; L2 all-stamped feedback', () async {
     final hw = _Hw();
-    final flic = FlicService(hardware: hw);
-    await flic.start(savedId: 'b1');
-    flic.status = FlicStatus.ready;
+    final remote = RemoteService(hardware: hw);
+    await remote.start(savedId: 'b1');
+    remote.status = RemoteStatus.ready;
     final s = FieldSample(id: 'x', number: 1);
     DateTime? provisional;
-    flic.onDownStamp = () {
+    remote.onDownStamp = () {
       provisional = DateTime.now();
       s.times[TruckTime.arrived] = provisional;
       return true;
     };
-    flic.onCancelDown = () => s.times[TruckTime.arrived] = null;
-    flic.onClick = (age) => s.times[TruckTime.arrived] = DateTime.now().subtract(Duration(milliseconds: age));
-    await Future<void>.delayed(const Duration(milliseconds: FlicService.reconnectQuietMs + 50));
+    remote.onCancelDown = () => s.times[TruckTime.arrived] = null;
+    remote.onClick = (age) => s.times[TruckTime.arrived] = DateTime.now().subtract(Duration(milliseconds: age));
+    await Future<void>.delayed(const Duration(milliseconds: RemoteService.reconnectQuietMs + 50));
     hw.events.onDown!();
-    hw.events.onPress(const FlicPress(isHold: false, isSingleClick: true, wasQueued: true, clickAgeMs: 2000));
+    hw.events.onPress(const RemotePress(isHold: false, isSingleClick: true, wasQueued: true, clickAgeMs: 2000));
     final stamped = s.times[TruckTime.arrived]!;
     expect(provisional!.difference(stamped).inMilliseconds, greaterThan(1500));
 
     var told = 0;
-    flic.onDownStamp = () => false; // all four already stamped
-    flic.onNothingStamped = () => told++;
+    remote.onDownStamp = () => false; // all four already stamped
+    remote.onNothingStamped = () => told++;
     await Future<void>.delayed(const Duration(milliseconds: 2600));
     hw.events.onDown!();
-    hw.events.onPress(const FlicPress(isHold: false, isSingleClick: true));
+    hw.events.onPress(const RemotePress(isHold: false, isSingleClick: true));
     expect(told, 1);
   });
 

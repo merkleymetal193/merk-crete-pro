@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../ambient_temp.dart';
-import '../flic/flic_ui.dart';
+import '../remote/remote_ui.dart';
 import '../hub/doc_read.dart';
 import '../hub/ticket_reader.dart';
 import '../models.dart';
@@ -40,7 +40,7 @@ class _SampleScreenState extends State<SampleScreen> {
   String? _banner;
   bool _busy = false;
 
-  /// Truck time stamped on Flic button-down, undone if the press turns out
+  /// Truck time stamped on remote button-down, undone if the press turns out
   /// to be a double click or a hold.
   (TruckTime, DateTime)? _provisional;
   bool _voiceBusy = false;
@@ -48,13 +48,13 @@ class _SampleScreenState extends State<SampleScreen> {
   @override
   void initState() {
     super.initState();
-    final f = store.flic;
-    f.onDownStamp = _flicDown;
-    f.onCancelDown = _flicCancel;
-    f.onClick = _flicLateClick;
-    f.onDouble = _flicDouble;
-    f.onHold = _flicHold;
-    f.onNothingStamped = _flicAllStamped;
+    final f = store.remote;
+    f.onDownStamp = _remoteDown;
+    f.onCancelDown = _remoteCancel;
+    f.onClick = _remoteLateClick;
+    f.onDouble = _remoteDouble;
+    f.onHold = _remoteHold;
+    f.onNothingStamped = _remoteAllStamped;
     // Keep the audio session warm while a sample is open (Asphalt's fix for
     // the ~4 s gap before the beep).
     unawaited(store.voice.audio.open());
@@ -62,8 +62,8 @@ class _SampleScreenState extends State<SampleScreen> {
 
   @override
   void dispose() {
-    final f = store.flic;
-    if (f.onDownStamp == _flicDown) {
+    final f = store.remote;
+    if (f.onDownStamp == _remoteDown) {
       f.onDownStamp = null;
       f.onCancelDown = null;
       f.onClick = null;
@@ -75,9 +75,9 @@ class _SampleScreenState extends State<SampleScreen> {
     super.dispose();
   }
 
-  // ---------- Flic ----------
+  // ---------- Bluetooth remote ----------
 
-  bool _flicDown() {
+  bool _remoteDown() {
     if (!mounted) return false;
     final now = DateTime.now();
     final t = store.stampNext(s, at: now);
@@ -87,7 +87,7 @@ class _SampleScreenState extends State<SampleScreen> {
     return true;
   }
 
-  void _flicCancel() {
+  void _remoteCancel() {
     final p = _provisional;
     _provisional = null;
     if (p == null) return;
@@ -98,24 +98,24 @@ class _SampleScreenState extends State<SampleScreen> {
     }
   }
 
-  void _flicLateClick(int ageMs) {
+  void _remoteLateClick(int ageMs) {
     final t = store.stampNext(s, at: DateTime.now().subtract(Duration(milliseconds: ageMs)));
     if (t == null) {
-      _flicAllStamped();
+      _remoteAllStamped();
       return;
     }
     if (mounted) setState(() {});
   }
 
-  void _flicAllStamped() {
-    if (mounted) toast(context, 'All truck times stamped. Hold the Flic to change one.');
+  void _remoteAllStamped() {
+    if (mounted) toast(context, 'All truck times stamped. Hold the Bluetooth remote to change one.');
   }
 
-  Future<void> _flicDouble() async {
+  Future<void> _remoteDouble() async {
     if (_voiceBusy) return;
     final f = s.nextEmptyResult;
     if (f == null) {
-      toast(context, 'All tests have a value. Hold the Flic to change one.');
+      toast(context, 'All tests have a value. Hold the Bluetooth remote to change one.');
       return;
     }
     _voiceBusy = true;
@@ -135,7 +135,7 @@ class _SampleScreenState extends State<SampleScreen> {
     }
   }
 
-  Future<void> _flicHold() async {
+  Future<void> _remoteHold() async {
     if (_voiceBusy) return;
     _voiceBusy = true;
     try {
@@ -303,11 +303,11 @@ class _SampleScreenState extends State<SampleScreen> {
       trailing: Row(mainAxisSize: MainAxisSize.min, children: [
         Semantics(
           button: true,
-          label: 'Flic help',
+          label: 'Bluetooth remote help',
           child: InkWell(
-            key: const ValueKey('flic-info'),
+            key: const ValueKey('remote-info'),
             customBorder: const CircleBorder(),
-            onTap: () => showFlicInfoSheet(context),
+            onTap: () => showRemoteInfoSheet(context),
             child: Padding(
               padding: const EdgeInsets.all(8),
               child: Opacity(
@@ -711,7 +711,7 @@ class _HoldBoxState extends State<_HoldBox> {
   }
 }
 
-/// Flic click-and-hold: beep, listen for "test value" commands (any order,
+/// Bluetooth remote click-and-hold: beep, listen for "test value" commands (any order,
 /// several at once), apply them. Truck times are not voice commands.
 Future<void> showVoiceCommand(BuildContext context, {required FieldStore store, required FieldSample sample}) async {
   final results = ValueNotifier<List<String>?>(null);
@@ -726,7 +726,7 @@ Future<void> showVoiceCommand(BuildContext context, {required FieldStore store, 
         Text(r == null ? 'Listening…' : (r.isEmpty ? "Didn't catch that" : 'Saved'), textAlign: TextAlign.center, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
         Padding(
           padding: const EdgeInsets.fromLTRB(0, 2, 0, 12),
-          child: Text(r == null ? 'Beep · hold the Flic, say a test and a value' : 'Say it again with a test name and a value', textAlign: TextAlign.center, style: const TextStyle(color: MerkColors.muted, fontSize: 14)),
+          child: Text(r == null ? 'Beep · hold the Bluetooth remote, say a test and a value' : 'Say it again with a test name and a value', textAlign: TextAlign.center, style: const TextStyle(color: MerkColors.muted, fontSize: 14)),
         ),
         for (final row in (r == null
             ? const [('temp 66', 'Concrete temp 66'), ('unit weight 44 point 4', 'Gross wt 44.4'), ('slump 5.5', 'Slump 5.5'), ('delete slump', 'Slump cleared')]

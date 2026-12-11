@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'hub/hub_config.dart';
+import 'hub/wo_autofill.dart';
 import 'pickup/store.dart';
 import 'screens/home_screen.dart';
 import 'screens/route_screen.dart';
@@ -32,10 +33,10 @@ Future<void> main() async {
 }
 
 class MerkCreteProApp extends StatefulWidget {
-  const MerkCreteProApp({super.key, required this.store, required this.pickups, this.startFlic = true});
+  const MerkCreteProApp({super.key, required this.store, required this.pickups, this.startRemote = true});
   final FieldStore store;
   final PickupStore pickups;
-  final bool startFlic;
+  final bool startRemote;
   @override
   State<MerkCreteProApp> createState() => _MerkCreteProAppState();
 }
@@ -48,15 +49,17 @@ class _MerkCreteProAppState extends State<MerkCreteProApp> with WidgetsBindingOb
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    widget.store.flic.onUnhandled = () {
+    widget.store.remote.onUnhandled = () {
       _messenger.currentState
         ?..hideCurrentSnackBar()
-        ..showSnackBar(const SnackBar(content: Text('Open a sample to use the Flic.')));
+        ..showSnackBar(const SnackBar(content: Text('Open a sample to use the Bluetooth remote.')));
     };
-    if (widget.startFlic) {
-      // Configured once per launch so iOS restores the paired Flic.
-      widget.store.startFlic();
+    if (widget.startRemote) {
+      // Configured once per launch so iOS restores the paired Bluetooth remote.
+      widget.store.startRemote();
       unawaited(widget.store.retryOutbox());
+      // A Pending day fills in once its work order is in Master.
+      unawaited(autoFillFromMaster(widget.store));
       _retry = Timer.periodic(const Duration(seconds: 60), (_) => widget.store.retryOutbox());
     }
   }
@@ -64,8 +67,9 @@ class _MerkCreteProAppState extends State<MerkCreteProApp> with WidgetsBindingOb
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      widget.store.flic.onResume();
+      widget.store.remote.onResume();
       unawaited(widget.store.retryOutbox());
+      unawaited(autoFillFromMaster(widget.store));
     }
   }
 

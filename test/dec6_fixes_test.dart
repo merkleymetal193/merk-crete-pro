@@ -180,12 +180,13 @@ void main() {
     d.notes = 'Pour started late.';
     await store.sendDay(d);
     expect(hub.rows['concrete_sample|${s.id}']!.testDate, '2026-12-07');
-    final linked = d.workOrderId;
     await store.editDay(d, date: DateTime(2026, 12, 5), woNumber: 'WO1-26-00005');
-    expect(d.workOrderId, linked, reason: 'the test stays on the same Master work order; the typed WO goes in its details');
+    // Dec 10 r2 (Chris): a new WO drops the old Master link, so the send
+    // goes to the WO shown (was: the old link stayed).
+    expect(d.workOrderId, isNull);
     final n = hub.calls.length;
     await store.retryOutbox();
-    expect(hub.calls[n], (linked, 'WO1-26-00005'));
+    expect(hub.calls[n], (null, 'WO1-26-00005'));
     expect(hub.rows['concrete_sample|${s.id}']!.details['work_order_number'], 'WO1-26-00005');
     expect(hub.count('concrete_sample'), 1);
     expect(hub.count('field_day_notes'), 1);

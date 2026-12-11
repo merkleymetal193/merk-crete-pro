@@ -55,7 +55,7 @@ String buildReport({required Pickup pickup, required Project project}) {
     buf.writeln('Apple Maps: ${_appleMapsUrl(pickup.lat!, pickup.lon!)}');
     buf.writeln('Google Maps: ${_googleMapsUrl(pickup.lat!, pickup.lon!)}');
   }
-  return buf.toString().trimRight() + '\n';
+  return '${buf.toString().trimRight()}\n';
 }
 
 String emailSubject({required Pickup pickup, required Project project}) {

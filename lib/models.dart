@@ -11,7 +11,7 @@ DateTime? _dt(Object? v) => v == null ? null : DateTime.tryParse('$v');
 String _s(Object? v) => v == null ? '' : '$v';
 Map<String, String> _strMap(Object? v) => v is Map ? {for (final e in v.entries) '${e.key}': _s(e.value)} : <String, String>{};
 
-/// The four truck times, in Flic order.
+/// The four truck times, in remote order.
 enum TruckTime { arrived, placed, sampled, cast }
 
 extension TruckTimeLabel on TruckTime {
@@ -36,7 +36,7 @@ extension ResultFieldLabel on ResultField {
         ResultField.air => 'Air (%)',
       };
 
-  /// What the phone says before the beep (Flic double click).
+  /// What the phone says before the beep (Bluetooth remote double click).
   String get spoken => switch (this) {
         ResultField.ambient => 'Ambient temp',
         ResultField.concrete => 'Concrete temp',

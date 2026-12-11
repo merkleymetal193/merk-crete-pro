@@ -31,6 +31,10 @@ class _PickupScreenState extends State<PickupScreen> {
   bool _locating = false;
   String? _sendNote;
 
+  /// True while an Email tap is still opening the mail form (and sending to
+  /// the hub). Another Email tap in that time does nothing.
+  bool _emailBusy = false;
+
   Pickup? get pickup => widget.store.pickupById(widget.pickupId);
   Project? get project {
     final p = pickup;
@@ -38,10 +42,30 @@ class _PickupScreenState extends State<PickupScreen> {
     return widget.store.projectById(p.projectId);
   }
 
+  /// The traced route picture (`route_<id>.png`), shown under "Trace pickup
+  /// route" once a trace is kept. Null when nothing traced.
+  Uint8List? _routeImage;
+
+  Future<void> _loadRouteImage() async {
+    final p = pickup;
+    final load = pickupHooks.routeImage;
+    if (p == null || load == null) return;
+    Uint8List? bytes;
+    try {
+      bytes = await load(p);
+    } catch (_) {
+      bytes = null;
+    }
+    if (bytes != null && bytes.isEmpty) bytes = null;
+    if (!mounted) return;
+    setState(() => _routeImage = bytes);
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadFields());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadRouteImage());
   }
 
   void _loadFields() {
@@ -548,12 +572,28 @@ class _PickupScreenState extends State<PickupScreen> {
                                   minimumSize: const Size.fromHeight(48),
                                   textStyle: const TextStyle(fontFamily: 'Inter', fontSize: 17, fontWeight: FontWeight.w700),
                                 ),
-                                onPressed: () => Navigator.of(context).push(
-                                  MaterialPageRoute<void>(builder: (_) => pickupHooks.routePage!(p, proj)),
-                                ),
+                                onPressed: () async {
+                                  await Navigator.of(context).push(
+                                    MaterialPageRoute<void>(builder: (_) => pickupHooks.routePage!(p, proj)),
+                                  );
+                                  await _loadRouteImage();
+                                },
                                 child: const Text('Trace pickup route'),
                               ),
                             ),
+                            if (_routeImage != null) ...[
+                              const SizedBox(height: 10),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(16),
+                                child: Image.memory(
+                                  _routeImage!,
+                                  key: const ValueKey('pickup-route-picture'),
+                                  width: double.infinity,
+                                  fit: BoxFit.fitWidth,
+                                  gaplessPlayback: true,
+                                ),
+                              ),
+                            ],
                           ],
                           const SizedBox(height: 6),
                           if (p.hasLocation)
@@ -701,7 +741,10 @@ class _PickupScreenState extends State<PickupScreen> {
                                         );
                                         return;
                                       }
+                                      if (_emailBusy) return;
+                                      _emailBusy = true;
                                       () async {
+                                        try {
                                         final opened = await emailPickup(
                                           context: context,
                                           pickup: p,
@@ -711,6 +754,9 @@ class _PickupScreenState extends State<PickupScreen> {
                                         if (!opened || pickupHooks.onSend == null) return;
                                         final note = await pickupHooks.onSend!(p, proj, emailed: true);
                                         if (mounted) setState(() => _sendNote = note);
+                                        } finally {
+                                          _emailBusy = false;
+                                        }
                                       }();
                                     },
                                     icon: const Icon(Icons.email_outlined),

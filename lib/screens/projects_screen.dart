@@ -75,7 +75,6 @@ class ProjectDaysScreen extends StatelessWidget {
   Future<void> _newDay(BuildContext context) async {
     var date = DateTime.now();
     var wo = '';
-    String? err;
     final ok = await showFieldDialog<bool>(
       context,
       (ctx) => StatefulBuilder(
@@ -90,18 +89,12 @@ class ProjectDaysScreen extends StatelessWidget {
             },
           ),
           LabeledField(key: const ValueKey('day-wo'), label: 'Work order', autocorrect: false, capitalization: TextCapitalization.characters, onChanged: (v) => wo = v),
-          if (err != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(err!, style: const TextStyle(color: Color(0xFFC0392B)))),
           Row(children: [
             Expanded(child: BigButton('Cancel', style: BtnStyle.outlineInk, onPressed: () => Navigator.pop(ctx, false))),
             const SizedBox(width: 10),
             Expanded(
-              child: BigButton('Save', key: const ValueKey('day-save'), onPressed: () {
-                if (wo.trim().isEmpty) {
-                  setD(() => err = 'Type the work order number.');
-                  return;
-                }
-                Navigator.pop(ctx, true);
-              }),
+              // The WO may stay blank (Pending) until the office sends it.
+              child: BigButton('Save', key: const ValueKey('day-save'), onPressed: () => Navigator.pop(ctx, true)),
             ),
           ]),
         ]),

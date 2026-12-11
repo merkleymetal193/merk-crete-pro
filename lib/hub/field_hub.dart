@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../models.dart' show isValidWo, normalizeWo;
+
 /// Why a send did not go through.
 enum SendFail {
   /// No signal / hub unreachable: keep it queued and resend later.
@@ -176,24 +178,51 @@ class SupabaseHubGateway implements HubGateway {
       Map<String, dynamic>? wo;
       if (workOrderId != null && workOrderId.isNotEmpty) {
         wo = await _c.from('work_orders').select('id, project_id, wo_number').eq('id', workOrderId).maybeSingle();
+        // r4: a send never goes to a record whose WO differs from the WO shown.
+        // The typed real WO wins when it is its own Master record; when it is
+        // not in Master the send is held ("Needs a Master work order").
+        final typed = normalizeWo(woNumber);
+        if (wo != null && isValidWo(typed) && normalizeWo((wo['wo_number'] ?? '').toString()) != typed) {
+          wo = await _findByNumber(companyId, woNumber);
+          if (wo == null) {
+            // r5: a pickup whose typed real WO isn't in Master is held too.
+            if (requireWorkOrder || isValidWo(typed)) throw const SendError(SendFail.noWorkOrder);
+            return HubTarget(companyId: companyId, userId: user.id);
+          }
+        }
       }
       if (wo == null && woNumber.trim().isNotEmpty) {
-        wo = await _c
-            .from('work_orders')
-            .select('id, project_id, wo_number')
-            .eq('company_id', companyId)
-            .eq('wo_number', woNumber.trim())
-            .limit(1)
-            .maybeSingle();
+        // r5: same lookup as a linked day, so the W03-… form is found too.
+        wo = isValidWo(woNumber)
+            ? await _findByNumber(companyId, woNumber)
+            : await _c.from('work_orders').select('id, project_id, wo_number').eq('company_id', companyId).eq('wo_number', woNumber.trim()).limit(1).maybeSingle();
       }
       if (wo == null) {
-        if (requireWorkOrder) throw const SendError(SendFail.noWorkOrder);
+        // r5: a pickup that names a real WO not in Master is held, not sent unlinked.
+        if (requireWorkOrder || isValidWo(woNumber)) throw const SendError(SendFail.noWorkOrder);
         return HubTarget(companyId: companyId, userId: user.id);
       }
       return HubTarget(companyId: companyId, userId: user.id, projectId: wo['project_id'] as String?, workOrderId: wo['id'] as String?);
     } catch (e) {
       throw classifyError(e);
     }
+  }
+
+  /// The Master record with exactly this WO number (typed form first, then
+  /// the tidied form).
+  Future<Map<String, dynamic>?> _findByNumber(String companyId, String woNumber) async {
+    final names = <String>{woNumber.trim(), normalizeWo(woNumber)};
+    // r5: Master may store the zero form (W03-…) for the letter form (WO3-…).
+    // Only the spot right after the W treats O and 0 as the same.
+    final tidy = normalizeWo(woNumber);
+    if (isValidWo(tidy)) names.add('W0${tidy.substring(2)}');
+    final hits = <String, Map<String, dynamic>>{};
+    for (final n in names) {
+      final hit = await _c.from('work_orders').select('id, project_id, wo_number').eq('company_id', companyId).eq('wo_number', n).limit(1).maybeSingle();
+      if (hit != null) hits[hit['id'].toString()] = hit;
+    }
+    // Two different records for the same WO: don't guess.
+    return hits.length == 1 ? hits.values.first : null;
   }
 
   @override

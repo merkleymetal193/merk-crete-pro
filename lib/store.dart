@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'flic/flic_service.dart';
+import 'remote/remote_service.dart';
 import 'hub/field_hub.dart';
 import 'models.dart';
 import 'pickup/hooks.dart';
@@ -72,13 +72,13 @@ class SendOutcome {
 }
 
 class FieldStore extends ChangeNotifier {
-  FieldStore({HubGateway? hub, this.documentsDir, FlicService? flic, VoiceEngine? voice})
+  FieldStore({HubGateway? hub, this.documentsDir, RemoteService? remote, VoiceEngine? voice})
       : hub = hub ?? SupabaseHubGateway(),
-        flic = flic ?? FlicService(),
+        remote = remote ?? RemoteService(),
         voice = voice ?? VoiceEngine();
 
   final HubGateway hub;
-  final FlicService flic;
+  final RemoteService remote;
   final VoiceEngine voice;
 
   /// Tests set this so photos land in a temp folder.
@@ -88,8 +88,8 @@ class FieldStore extends ChangeNotifier {
   List<SavedMix> mixes = [];
   List<UwMeasure> measures = [];
   List<OutboxItem> outbox = [];
-  String? flicButtonId;
-  bool flicEnabled = true;
+  String? remoteButtonId;
+  bool remoteEnabled = true;
   bool loaded = false;
 
   /// Pickup app data (same screens as MERK Pickup) lives in its own store;
@@ -108,9 +108,11 @@ class FieldStore extends ChangeNotifier {
         mixes = [for (final m in (j['mixes'] as List? ?? const [])) SavedMix.fromJson(Map<String, dynamic>.from(m as Map))];
         measures = [for (final m in (j['measures'] as List? ?? const [])) UwMeasure.fromJson(Map<String, dynamic>.from(m as Map))];
         outbox = [for (final o in (j['outbox'] as List? ?? const [])) OutboxItem.fromJson(Map<String, dynamic>.from(o as Map))];
-        flicButtonId = j['flicButtonId'] as String?;
-        flicEnabled = j['flicEnabled'] != false;
+        remoteButtonId = j['flicButtonId'] as String?;
+        remoteEnabled = j['flicEnabled'] != false;
         sentPickups = {for (final x in (j['sentPickups'] as List? ?? const [])) '$x'};
+        final pkeys = j['pickupKeys'];
+        if (pkeys is Map) pickupKeys = {for (final e in pkeys.entries) '${e.key}': [for (final k in (e.value as List)) '$k']};
         final pr = j['pickupRoutes'];
         if (pr is Map) {
           pickupRoutes = {
@@ -123,16 +125,16 @@ class FieldStore extends ChangeNotifier {
         await prefs.setString('${key}_backup_${DateTime.now().millisecondsSinceEpoch}', raw);
       }
     }
-    flic.onPersist = () {
-      flicButtonId = flic.buttonId;
-      flicEnabled = flic.enabled;
+    remote.onPersist = () {
+      remoteButtonId = remote.buttonId;
+      remoteEnabled = remote.enabled;
       save();
     };
     loaded = true;
     notifyListeners();
   }
 
-  Future<void> startFlic() => flic.start(savedId: flicButtonId, enabled: flicEnabled);
+  Future<void> startRemote() => remote.start(savedId: remoteButtonId, enabled: remoteEnabled);
 
   Future<void> save() async {
     final prefs = await SharedPreferences.getInstance();
@@ -143,10 +145,11 @@ class FieldStore extends ChangeNotifier {
         'mixes': [for (final m in mixes) m.toJson()],
         'measures': [for (final m in measures) m.toJson()],
         'outbox': [for (final o in outbox) o.toJson()],
-        'flicButtonId': flicButtonId,
-        'flicEnabled': flicEnabled,
+        'flicButtonId': remoteButtonId,
+        'flicEnabled': remoteEnabled,
         'pickupRoutes': pickupRoutesJson(),
         'sentPickups': sentPickups.toList(),
+        'pickupKeys': pickupKeys,
       }),
     );
   }
@@ -349,16 +352,42 @@ class FieldStore extends ChangeNotifier {
 
   /// Edit a day's date and work order (Day screen). Anything already in
   /// Master is sent again (same rows, never a second copy) so Master gets the
-  /// fixed date / WO. The day keeps its Master work order (the project / day
-  /// row); the WO typed here is the inspector's and goes in the test details.
+  /// fixed date / WO. A date-only edit keeps the day's Master work order; a
+  /// new WO drops it (Dec 10 r2) so sends go to the WO shown.
   Future<void> editDay(FieldDay d, {required DateTime date, required String woNumber}) => _serial(() async {
         final newDate = DateTime(date.year, date.month, date.day);
         final wo = normalizeWo(woNumber);
         final dateChanged = isoDay(newDate) != isoDay(d.date);
-        final woChanged = wo != d.woNumber.trim();
+        // Compare the tidied forms on both sides, so a stored "W01-" or
+        // lowercase number is not taken as a change (r3).
+        final woChanged = wo != normalizeWo(d.woNumber);
         if (!dateChanged && !woChanged) return;
         d.date = newDate;
-        d.woNumber = wo;
+        // A new WO drops the old Master link, so sends go to the WO shown.
+        // Auto-fill or Pick from Master can link it again. A Pending day
+        // (blank or not-yet-real WO) keeps its link when the real WO is typed.
+        // The stored number is rewritten only when the WO really changed.
+        if (woChanged) {
+          if (isValidWo(d.woNumber)) d.workOrderId = null;
+          d.woNumber = wo;
+        }
+        for (final s in d.samples) {
+          if (s.sentHash != null || s.hubTouched) _queue('sample', s.id, 'edited');
+        }
+        if (d.notesSentHash != null) _queue('daynotes', d.id, 'edited');
+        await changed();
+      });
+
+  /// A Pending day's work order arrived in Master: link the day to it, the
+  /// same as Pick from Master. Only a real WO number goes in the WO field.
+  /// Anything already in Master is sent again so it lands on that WO.
+  Future<void> fillDayFromMaster(FieldProject p, FieldDay d, {required String workOrderId, required String woNumber, String? hubProjectId, String contractor = ''}) => _serial(() async {
+        // Re-check right before writing: a real WO typed meanwhile counts too.
+        if (d.workOrderId != null || isValidWo(d.woNumber)) return;
+        d.workOrderId = workOrderId;
+        if (isValidWo(woNumber)) d.woNumber = normalizeWo(woNumber);
+        if (d.contractor.isEmpty) d.contractor = contractor;
+        p.hubProjectId ??= hubProjectId;
         for (final s in d.samples) {
           if (s.sentHash != null || s.hubTouched) _queue('sample', s.id, 'edited');
         }
@@ -456,7 +485,7 @@ class FieldStore extends ChangeNotifier {
           return const SendOutcome(queued: 1, error: SendError(SendFail.signIn));
         }
         try {
-          await hub.deleteRows(['pickup-$pickupId']);
+          await _deletePickupRows(pickupId);
           _unqueue('pickupdelete', pickupId);
           await changed();
           return const SendOutcome(sent: 1);
@@ -483,7 +512,7 @@ class FieldStore extends ChangeNotifier {
   /// Master. They stay queued (never dropped) and the day shows it.
   bool needsWorkOrder(String kind, String id) => outbox.any((o) => o.kind == kind && o.id == id && o.lastError == SendFail.noWorkOrder.name);
 
-  // ---------- timeline (Flic / tap) ----------
+  // ---------- timeline (Bluetooth remote / tap) ----------
 
   /// Stamps the next truck time now. Returns what was stamped.
   TruckTime? stampNext(FieldSample s, {DateTime? at}) {
@@ -747,7 +776,7 @@ class FieldStore extends ChangeNotifier {
             } else if (o.kind == 'notesdelete') {
               await hub.deleteRows(['daynotes-${o.id}']);
             } else if (o.kind == 'pickupdelete') {
-              await hub.deleteRows(['pickup-${o.id}']);
+              await _deletePickupRows(o.id);
             } else if (o.kind == 'pickup') {
               final job = pickupJobs[o.id] ?? pickupLookup?.call(o.id);
               if (job == null) {
@@ -781,15 +810,137 @@ class FieldStore extends ChangeNotifier {
   (pk.Pickup, pk.Project)? Function(String pickupId)? pickupLookup;
 
   Future<void> _sendPickupNow(pk.Pickup pickup, pk.Project project) async {
+    final day = pickup.dayId.isEmpty ? null : _dayById(pickup.dayId);
+    // r7: a day with no real typed WO and no Master link has nothing to send
+    // the pickup under, so the pickup goes by its samples' WOs instead.
+    final groups = day != null && !isValidWo(day.woNumber) && (day.workOrderId ?? '').isEmpty ? _pickupWoGroups(pickup, day) : const <(String, List<pk.Sample>)>[];
+    if (groups.isEmpty) {
+      await _sendPickupPart(pickup, project);
+      await _dropStalePickupRows(pickup.id, {'pickup-${pickup.id}'});
+      return;
+    }
+    if (groups.length == 1) {
+      // Every sample on one WO: the whole pickup goes to it.
+      await _sendPickupPart(_pickupCopy(pickup, groups.first.$1, pickup.samples), project, wo: groups.first.$1);
+      await _dropStalePickupRows(pickup.id, {'pickup-${pickup.id}'});
+      return;
+    }
+    // Different WOs: one pickup per WO, each with its own samples and a copy
+    // of the photos, each resolved, held and retried on its own.
+    final keys = <String>{};
+    Object? failed;
+    for (final g in groups) {
+      final sub = _pickupCopy(pickup, g.$1, g.$2);
+      final key = g.$1.isEmpty ? 'pickup-${pickup.id}' : 'pickup-${pickup.id}-${g.$1}';
+      try {
+        await _sendPickupPart(sub, project, wo: g.$1.isEmpty ? null : g.$1, key: key, files: g.$1.isEmpty ? '' : '-${g.$1}', markSent: false);
+        keys.add(key);
+        // r8: recorded as soon as it sends, with the earlier keys kept, so a
+        // part sent while another is held is still known to a later send or delete.
+        _rememberPickupKey(pickup.id, key);
+      } catch (e) {
+        final err = classifyError(e);
+        if (err.reason == SendFail.offline || err.reason == SendFail.signIn) rethrow;
+        failed ??= err;
+      }
+    }
+    // A part held (WO not in Master yet) keeps the whole pickup queued.
+    if (failed != null) throw failed;
+    sentPickups.add(pickup.id);
+    await _dropStalePickupRows(pickup.id, keys);
+  }
+
+  /// r7: a pickup's samples grouped by the valid WO typed on their test, in
+  /// sample order. Empty when no sample has one (the pickup stays unlinked,
+  /// as before). With several WOs a last group with an empty WO holds the
+  /// samples that have none yet (left out when it is only blank lines).
+  List<(String, List<pk.Sample>)> _pickupWoGroups(pk.Pickup pickup, FieldDay day) {
+    final by = <String, List<pk.Sample>>{};
+    final none = <pk.Sample>[];
+    for (final s in pickup.samples) {
+      final t = day.samples.where((x) => x.id == s.testId);
+      final wo = s.testId.isEmpty || t.isEmpty ? '' : sampleWo(day, t.first);
+      if (wo.isEmpty) {
+        none.add(s);
+      } else {
+        (by[wo] ??= []).add(s);
+      }
+    }
+    if (by.isEmpty) return const [];
+    if (by.length == 1) return [(by.keys.first, pickup.samples)];
+    final out = [for (final e in by.entries) (e.key, e.value)];
+    final left = [for (final s in none) if (s.testId.isNotEmpty || s.total > 0) s];
+    if (left.isNotEmpty) out.add(('', left));
+    return out;
+  }
+
+  /// The pickup as sent to one WO: same pickup, its own samples, the photos
+  /// copied, and the WO line showing that WO.
+  pk.Pickup _pickupCopy(pk.Pickup p, String wo, List<pk.Sample> samples) => pk.Pickup(
+        id: p.id,
+        projectId: p.projectId,
+        title: p.title,
+        jobSite: p.jobSite,
+        workOrder: wo.isEmpty ? p.workOrder : wo,
+        date: p.date,
+        lat: p.lat,
+        lon: p.lon,
+        instructions: p.instructions,
+        samples: samples,
+        photos: [...p.photos],
+        createdAt: p.createdAt,
+        deletedAt: p.deletedAt,
+        isSample: p.isSample,
+        dayId: p.dayId,
+      );
+
+  /// Hub row keys a pickup's last full send wrote, only kept when it was split
+  /// (a pickup sent whole is just its own key).
+  Map<String, List<String>> pickupKeys = {};
+
+  /// r8: a part key written by a split send, added to the keys known for this
+  /// pickup (the earlier ones kept; none known yet means the whole row).
+  void _rememberPickupKey(String id, String key) {
+    final known = pickupKeys[id] ?? ['pickup-$id'];
+    if (!known.contains(key)) pickupKeys[id] = [...known, key];
+  }
+
+  /// After a full send: rows an earlier send of this pickup wrote under other
+  /// keys (it was whole and is now split, or the reverse) are removed so Master
+  /// never shows the same pickup twice.
+  Future<void> _dropStalePickupRows(String id, Set<String> now) async {
+    final base = 'pickup-$id';
+    final before = pickupKeys[id] ?? [base];
+    final stale = [for (final k in before) if (!now.contains(k)) k];
+    if (stale.isNotEmpty) await hub.deleteRows(stale);
+    if (now.length == 1 && now.first == base) {
+      pickupKeys.remove(id);
+    } else {
+      pickupKeys[id] = now.toList();
+    }
+  }
+
+  /// Removes every hub row this pickup may have: its own key and any split keys.
+  Future<void> _deletePickupRows(String id) async {
+    await hub.deleteRows({'pickup-$id', ...?pickupKeys[id]}.toList());
+    pickupKeys.remove(id);
+  }
+
+  Future<void> _sendPickupPart(pk.Pickup pickup, pk.Project project, {String? wo, String? key, String files = '', bool markSent = true}) async {
     // Opened from a day: it goes on that day's Master work order, like the tests.
     final day = pickup.dayId.isEmpty ? null : _dayById(pickup.dayId);
-    final target = await hub.resolve(workOrderId: day?.workOrderId, woNumber: pickup.workOrder, requireWorkOrder: false);
-    final pictures = await _uploadPickupPictures(target, pickup);
+    // r5: from a day, the WO shown is the day's current typed WO (the copy on
+    // the pickup can be blank or list several WOs), checked against the link.
+    // r7: a part sent by its samples' WO is looked up by that WO instead.
+    final target = wo != null
+        ? await hub.resolve(woNumber: wo, requireWorkOrder: false)
+        : await hub.resolve(workOrderId: day?.workOrderId, woNumber: day != null ? day.woNumber : pickup.workOrder, requireWorkOrder: false);
+    final pictures = await _uploadPickupPictures(target, pickup, files);
     await hub.upsert(
       target,
       HubRecord(
         recordType: 'pickup_request',
-        testKey: 'pickup-${pickup.id}',
+        testKey: key ?? 'pickup-${pickup.id}',
         testDate: isoDay(pickup.date),
         details: {
           'schema': 'merk_crete_pro_pickup_request_v1',
@@ -798,7 +949,11 @@ class FieldStore extends ChangeNotifier {
           ...pictures,
           if (pickup.dayId.isNotEmpty) ...{
             'day_id': pickup.dayId,
-            'work_order_number': isValidWo(pickup.workOrder) ? normalizeWo(pickup.workOrder) : '',
+            // r6: from a day, the row's WO is the day's typed WO, the same one
+            // the pickup was resolved with, so it matches its link.
+            'work_order_number': day != null && isValidWo(day.woNumber)
+                ? normalizeWo(day.woNumber)
+                : (wo ?? (isValidWo(pickup.workOrder) ? normalizeWo(pickup.workOrder) : '')),
             'work_date': isoDay(pickup.date),
           },
           'route': pickupRoutes[pickup.id] ?? const [],
@@ -809,7 +964,7 @@ class FieldStore extends ChangeNotifier {
       ),
     );
     confirmPickup(pickup, DateTime.now());
-    sentPickups.add(pickup.id);
+    if (markSent) sentPickups.add(pickup.id);
   }
 
   /// The pickup's photos, its map picture (pin) and its traced route picture
@@ -818,7 +973,7 @@ class FieldStore extends ChangeNotifier {
   /// (empty when there is nowhere to put files yet). No signal / signed out
   /// stops the whole send so it is retried; any other picture trouble never
   /// stops the request itself from reaching the hub.
-  Future<Map<String, dynamic>> _uploadPickupPictures(HubTarget target, pk.Pickup pickup) async {
+  Future<Map<String, dynamic>> _uploadPickupPictures(HubTarget target, pk.Pickup pickup, [String part = '']) async {
     final out = <String, dynamic>{};
     if (target.projectId == null) return out;
     try {
@@ -830,7 +985,7 @@ class FieldStore extends ChangeNotifier {
         if (bytes != null) {
           entry['hub_path'] = await hub.uploadFile(
             target,
-            'crete-pro-pickup-${pickup.id}-photo-${i + 1}.jpg',
+            'crete-pro-pickup-${pickup.id}$part-photo-${i + 1}.jpg',
             HubFile(name: ph.name, bytes: bytes, mime: 'image/jpeg', note: 'MERK Crete Pro pickup photo · ${pickup.title}'),
           );
         }
@@ -841,7 +996,7 @@ class FieldStore extends ChangeNotifier {
         final map = await renderMapCard(lat: pickup.lat!, lon: pickup.lon!);
         out['map_image'] = await hub.uploadFile(
           target,
-          'crete-pro-pickup-${pickup.id}-map.png',
+          'crete-pro-pickup-${pickup.id}$part-map.png',
           HubFile(name: 'pickup-map.png', bytes: map, mime: 'image/png', note: 'MERK Crete Pro pickup map · ${pickup.title}'),
         );
       }
@@ -849,7 +1004,7 @@ class FieldStore extends ChangeNotifier {
       if (route != null && route.isNotEmpty) {
         out['route_image'] = await hub.uploadFile(
           target,
-          'crete-pro-pickup-${pickup.id}-route.png',
+          'crete-pro-pickup-${pickup.id}$part-route.png',
           HubFile(name: 'pickup-route.png', bytes: route, mime: 'image/png', note: 'MERK Crete Pro pickup route · ${pickup.title}'),
         );
       }
@@ -957,7 +1112,7 @@ class FieldStore extends ChangeNotifier {
 
   @override
   void dispose() {
-    flic.dispose();
+    remote.dispose();
     super.dispose();
   }
 }

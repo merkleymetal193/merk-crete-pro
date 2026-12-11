@@ -3,8 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:merk_field/decimal_input.dart';
-import 'package:merk_field/flic/flic_hardware.dart';
-import 'package:merk_field/flic/flic_service.dart';
+import 'package:merk_field/remote/remote_hardware.dart';
+import 'package:merk_field/remote/remote_service.dart';
 import 'package:merk_field/models.dart';
 import 'package:merk_field/pickup/models.dart' as pkm;
 import 'package:merk_field/pickup/store.dart';
@@ -23,10 +23,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support.dart';
 
-class FakeFlicHardware extends FlicHardware {
-  late FlicEvents events;
+class FakeRemoteHardware extends RemoteHardware {
+  late RemoteEvents events;
   @override
-  Future<void> init(FlicEvents events) async => this.events = events;
+  Future<void> init(RemoteEvents events) async => this.events = events;
   @override
   Future<List<String>> knownButtons() async => ['b1'];
   @override
@@ -223,74 +223,74 @@ void main() {
     });
   });
 
-  group('Flic', () {
+  group('Bluetooth remote', () {
     test('single click stamps on button-down (well under 0.5 s)', () async {
-      final hw = FakeFlicHardware();
-      final flic = FlicService(hardware: hw);
-      await flic.start(savedId: 'b1');
-      flic.status = FlicStatus.ready;
+      final hw = FakeRemoteHardware();
+      final remote = RemoteService(hardware: hw);
+      await remote.start(savedId: 'b1');
+      remote.status = RemoteStatus.ready;
       final s = FieldSample(id: 'x', number: 1);
       DateTime? stampedAt;
-      flic.onDownStamp = () {
+      remote.onDownStamp = () {
         s.times[TruckTime.arrived] = DateTime.now();
         stampedAt = DateTime.now();
         return true;
       };
-      await Future<void>.delayed(const Duration(milliseconds: FlicService.reconnectQuietMs + 50));
+      await Future<void>.delayed(const Duration(milliseconds: RemoteService.reconnectQuietMs + 50));
       final down = DateTime.now();
       hw.events.onDown!();
       expect(stampedAt, isNotNull);
       expect(stampedAt!.difference(down).inMilliseconds, lessThan(500));
       // the classified single click arrives later and changes nothing
-      hw.events.onPress(const FlicPress(isHold: false, isSingleClick: true));
+      hw.events.onPress(const RemotePress(isHold: false, isSingleClick: true));
       expect(s.times[TruckTime.arrived], isNotNull);
     });
 
     test('double click and hold undo the provisional stamp and go to voice', () async {
-      final hw = FakeFlicHardware();
-      final flic = FlicService(hardware: hw);
-      await flic.start(savedId: 'b1');
-      flic.status = FlicStatus.ready;
-      await Future<void>.delayed(const Duration(milliseconds: FlicService.reconnectQuietMs + 50));
+      final hw = FakeRemoteHardware();
+      final remote = RemoteService(hardware: hw);
+      await remote.start(savedId: 'b1');
+      remote.status = RemoteStatus.ready;
+      await Future<void>.delayed(const Duration(milliseconds: RemoteService.reconnectQuietMs + 50));
       var stamps = 0, undos = 0, doubles = 0, holds = 0;
-      flic.onDownStamp = () {
+      remote.onDownStamp = () {
         stamps++;
         return true;
       };
-      flic.onCancelDown = () => undos++;
-      flic.onDouble = () => doubles++;
-      flic.onHold = () => holds++;
+      remote.onCancelDown = () => undos++;
+      remote.onDouble = () => doubles++;
+      remote.onHold = () => holds++;
       hw.events.onDown!();
       hw.events.onDown!(); // second press of the double click is ignored
-      hw.events.onPress(const FlicPress(isHold: false, isSingleClick: false, isDoubleClick: true));
+      hw.events.onPress(const RemotePress(isHold: false, isSingleClick: false, isDoubleClick: true));
       expect((stamps, undos, doubles), (1, 1, 1));
       hw.events.onDown!();
-      hw.events.onPress(const FlicPress(isHold: true, isSingleClick: false));
+      hw.events.onPress(const RemotePress(isHold: true, isSingleClick: false));
       expect((stamps, undos, holds), (2, 2, 1));
       // an old buffered press is dropped
       hw.events.onDown!();
-      hw.events.onPress(const FlicPress(isHold: false, isSingleClick: true, wasQueued: true, clickAgeMs: 9000));
+      hw.events.onPress(const RemotePress(isHold: false, isSingleClick: true, wasQueued: true, clickAgeMs: 9000));
       expect(undos, 3);
     });
 
-    testWidgets('on the Sample page a Flic down stamps the next truck time; double undoes it', (tester) async {
-      final hw = FakeFlicHardware();
-      final flic = FlicService(hardware: hw);
-      final store = FieldStore(hub: FakeHub(), documentsDir: Directory.systemTemp.createTempSync('f'), flic: flic, voice: VoiceEngine());
+    testWidgets('on the Sample page a Bluetooth remote down stamps the next truck time; double undoes it', (tester) async {
+      final hw = FakeRemoteHardware();
+      final remote = RemoteService(hardware: hw);
+      final store = FieldStore(hub: FakeHub(), documentsDir: Directory.systemTemp.createTempSync('f'), remote: remote, voice: VoiceEngine());
       final seed = await seedStoryboard(store);
       store.voice.testListen = (mode, p) async => '';
-      await tester.runAsync(() => flic.start(savedId: 'b1'));
-      flic.status = FlicStatus.ready;
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: FlicService.reconnectQuietMs + 50)));
+      await tester.runAsync(() => remote.start(savedId: 'b1'));
+      remote.status = RemoteStatus.ready;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: RemoteService.reconnectQuietMs + 50)));
       await tester.pumpWidget(app(SampleScreen(store: store, day: seed.day, sample: seed.s3)));
       hw.events.onDown!();
       await tester.pump();
       expect(seed.s3.times[TruckTime.arrived], isNotNull);
-      hw.events.onPress(const FlicPress(isHold: false, isSingleClick: true));
+      hw.events.onPress(const RemotePress(isHold: false, isSingleClick: true));
       hw.events.onDown!();
       await tester.pump();
       expect(seed.s3.times[TruckTime.placed], isNotNull);
-      hw.events.onPress(const FlicPress(isHold: false, isSingleClick: false, isDoubleClick: true));
+      hw.events.onPress(const RemotePress(isHold: false, isSingleClick: false, isDoubleClick: true));
       await tester.pump();
       expect(seed.s3.times[TruckTime.placed], isNull);
       await tester.pump(const Duration(seconds: 3));

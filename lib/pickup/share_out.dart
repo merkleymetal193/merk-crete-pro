@@ -1,7 +1,10 @@
-import 'dart:typed_data';
+import 'dart:io' show Platform;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_email_sender/flutter_email_sender.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -90,7 +93,125 @@ Future<Uint8List> renderMapCard({required double lat, required double lon}) asyn
 /// Opens the mail app (tests swap this out).
 Future<bool> Function(Uri uri) pickupLaunchUrl = launchUrl;
 
-/// Returns true when the mail app opened.
+/// The pickup's pictures for Email and Share, in order: the drawn map card
+/// with the pin, the traced route picture, then every photo.
+class PickupAttachment {
+  PickupAttachment(this.bytes, this.name, this.mimeType);
+  final Uint8List bytes;
+  final String name;
+  final String mimeType;
+}
+
+Future<List<PickupAttachment>> pickupAttachments(Pickup pickup) async {
+  final files = <PickupAttachment>[];
+  if (pickup.hasLocation) {
+    final bytes = await renderMapCard(lat: pickup.lat!, lon: pickup.lon!);
+    files.add(PickupAttachment(bytes, 'pickup-map.png', 'image/png'));
+  }
+  final route = await pickupHooks.routeImage?.call(pickup);
+  if (route != null) {
+    files.add(PickupAttachment(route, 'pickup-route.png', 'image/png'));
+  }
+  for (var i = 0; i < pickup.photos.length; i++) {
+    final p = pickup.photos[i];
+    final name = p.name.trim().isEmpty ? 'pickup-photo-${i + 1}.jpg' : p.name;
+    if (!p.hasBytes) continue;
+    files.add(PickupAttachment(Uint8List.fromList(p.bytes!), name, 'image/jpeg'));
+  }
+  return files;
+}
+
+/// One try at the phone's own mail form (iPhone Mail, Android email apps)
+/// with the pictures attached. True when that form was used (even if the
+/// person then cancelled it). False when it isn't available, so the caller
+/// tries the share sheet. Tests swap this out.
+typedef NativeEmailCompose = Future<bool> Function({
+  required String recipient,
+  required String subject,
+  required String body,
+  required List<PickupAttachment> attachments,
+});
+
+NativeEmailCompose pickupNativeEmail = _nativeEmailCompose;
+
+/// Android only: the app's own mail compose (MainActivity), which also puts
+/// the dispatch address in the mailto: link so mail apps that ignore
+/// EXTRA_EMAIL still fill To. Null when it isn't available, so the caller
+/// uses flutter_email_sender as before. Tests swap this out.
+typedef AndroidPickupEmail = Future<bool?> Function({
+  required String recipient,
+  required String subject,
+  required String body,
+  required List<PickupAttachment> attachments,
+});
+
+AndroidPickupEmail pickupAndroidEmail = _androidPickupEmail;
+
+const _androidEmailChannel = MethodChannel('merk.field/pickup_email');
+
+Future<bool?> _androidPickupEmail({
+  required String recipient,
+  required String subject,
+  required String body,
+  required List<PickupAttachment> attachments,
+}) async {
+  if (kIsWeb || !Platform.isAndroid) return null;
+  try {
+    return await _androidEmailChannel.invokeMethod<bool>('compose', {
+      'recipient': recipient,
+      'subject': subject,
+      'body': body,
+      'attachments': [
+        for (final a in attachments)
+          {'data': a.bytes, 'file_name': a.name, 'mime_type': a.mimeType},
+      ],
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<bool> _nativeEmailCompose({
+  required String recipient,
+  required String subject,
+  required String body,
+  required List<PickupAttachment> attachments,
+}) async {
+  try {
+    final caps = await FlutterEmailSender.getCapabilities();
+    // No mail form, or only a mailto: link (iPhone without Apple Mail):
+    // that can't carry pictures.
+    if (!caps.canSend) return false;
+    if (attachments.isNotEmpty && !caps.supportsAttachments) return false;
+    await FlutterEmailSender.send(
+      Email(
+        recipients: [recipient],
+        subject: subject,
+        body: body,
+        attachments: [
+          for (final a in attachments)
+            EmailAttachment.data(a.bytes, fileName: a.name, mimeType: a.mimeType),
+        ],
+      ),
+    );
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Opens the share sheet with the same text and pictures as the Share button.
+/// Tests swap this out.
+typedef PickupShareSheet = Future<void> Function(ShareParams params);
+PickupShareSheet pickupShareSheet = _sharePlusSheet;
+
+Future<void> _sharePlusSheet(ShareParams params) => SharePlus.instance.share(params);
+
+/// Email: the phone's own mail form with the dispatch address, subject, text
+/// and the pictures (map card, traced route, photos). When that form isn't
+/// available, the share sheet with the same text and pictures. Only if the
+/// share sheet also fails, the text-only mailto: link as before.
+/// Returns true when one of them opened.
 Future<bool> emailPickup({
   required BuildContext context,
   required Pickup pickup,
@@ -99,6 +220,43 @@ Future<bool> emailPickup({
 }) async {
   final text = buildReport(pickup: pickup, project: project);
   final subject = emailSubject(pickup: pickup, project: project);
+  final attachments = await pickupAttachments(pickup);
+
+  final android = await pickupAndroidEmail(
+    recipient: dispatchEmail,
+    subject: subject,
+    body: text,
+    attachments: attachments,
+  );
+  if (android != null) {
+    // Android: our mail compose ran. If it opened, done; if no mail app
+    // could take it, go to the share sheet (not the old compose again).
+    if (android) return true;
+  } else if (await pickupNativeEmail(
+    recipient: dispatchEmail,
+    subject: subject,
+    body: text,
+    attachments: attachments,
+  )) {
+    return true;
+  }
+
+  try {
+    await pickupShareSheet(
+      ShareParams(
+        text: text,
+        subject: subject,
+        files: attachments.isEmpty
+            ? null
+            : [
+                for (final a in attachments)
+                  XFile.fromData(a.bytes, name: a.name, mimeType: a.mimeType),
+              ],
+      ),
+    );
+    return true;
+  } catch (_) {}
+
   final uri = Uri(
     scheme: 'mailto',
     path: dispatchEmail,
@@ -114,7 +272,7 @@ Future<bool> emailPickup({
     }
     return false;
   }
-  if (pickup.hasLocation || pickup.photos.isNotEmpty) {
+  if (attachments.isNotEmpty) {
     if (context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -135,29 +293,11 @@ Future<void> sharePickup({
 }) async {
   final text = buildReport(pickup: pickup, project: project);
   final subject = emailSubject(pickup: pickup, project: project);
-  final files = <XFile>[];
-  if (pickup.hasLocation) {
-    final bytes = await renderMapCard(lat: pickup.lat!, lon: pickup.lon!);
-    files.add(
-      XFile.fromData(bytes, name: 'pickup-map.png', mimeType: 'image/png'),
-    );
-  }
-  final route = await pickupHooks.routeImage?.call(pickup);
-  if (route != null) {
-    files.add(XFile.fromData(route, name: 'pickup-route.png', mimeType: 'image/png'));
-  }
-  for (var i = 0; i < pickup.photos.length; i++) {
-    final p = pickup.photos[i];
-    final name = p.name.trim().isEmpty ? 'pickup-photo-${i + 1}.jpg' : p.name;
-    if (!p.hasBytes) continue;
-    files.add(
-      XFile.fromData(
-        Uint8List.fromList(p.bytes!),
-        name: name,
-        mimeType: 'image/jpeg',
-      ),
-    );
-  }
+  final attachments = await pickupAttachments(pickup);
+  final files = [
+    for (final a in attachments)
+      XFile.fromData(a.bytes, name: a.name, mimeType: a.mimeType),
+  ];
   if (files.isEmpty) {
     await SharePlus.instance.share(ShareParams(text: text, subject: subject));
   } else {

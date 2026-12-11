@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:merk_field/flic/flic_service.dart';
+import 'package:merk_field/remote/remote_service.dart';
 import 'package:merk_field/hub/field_hub.dart';
 import 'package:merk_field/models.dart';
 import 'package:merk_field/store.dart';
@@ -81,7 +81,7 @@ class FakeHub implements HubGateway {
 }
 
 FieldStore testStore({FakeHub? hub, Directory? docs}) =>
-    FieldStore(hub: hub ?? FakeHub(), documentsDir: docs ?? Directory.systemTemp.createTempSync('crete'), flic: FlicService(), voice: VoiceEngine());
+    FieldStore(hub: hub ?? FakeHub(), documentsDir: docs ?? Directory.systemTemp.createTempSync('crete'), remote: RemoteService(), voice: VoiceEngine());
 
 /// Storyboard demo data (Harbor Blvd Bridge, WO W01-26-31540, 11/28/26).
 Future<({FieldProject project, FieldDay day, FieldSample s3})> seedStoryboard(FieldStore store) async {

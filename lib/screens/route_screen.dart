@@ -35,6 +35,11 @@ class _RouteScreenState extends State<RouteScreen> {
   final List<LatLng> _raw = [];
   List<LatLng> _clean = [];
   final _cleanKey = GlobalKey();
+  final _rawKey = GlobalKey();
+
+  /// Set while leaving (saving the trace, then popping this page). A second
+  /// back press in that moment is ignored, so it can't pop the pickup screen.
+  bool _leaving = false;
 
   LatLng get _center => widget.pickup.hasLocation ? LatLng(widget.pickup.lat!, widget.pickup.lon!) : const LatLng(34.05, -118.25);
 
@@ -59,9 +64,28 @@ class _RouteScreenState extends State<RouteScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _saveImage());
   }
 
-  Future<void> _saveImage() async {
+  /// Leaving the Pickup route page (back arrow or swipe): a trace drawn but
+  /// not cleaned up yet is kept as drawn, so it isn't lost. A cleaned-up line
+  /// is already saved and is left as it is.
+  Future<void> _keepDrawnTrace() async {
+    if (_cleanedRaw) {
+      // Cleaned up: make sure its picture is saved before leaving.
+      await _saveImage();
+      return;
+    }
+    if (_raw.length < 2) {
+      // Reopened with a saved cleaned-up line and nothing new drawn.
+      if (_clean.length > 1) await _saveImage();
+      return;
+    }
+    widget.store.pickupRoutes[widget.pickup.id] = [for (final p in _raw) [p.latitude, p.longitude]];
+    await widget.store.changed();
+    await _saveImage(_rawKey);
+  }
+
+  Future<void> _saveImage([GlobalKey? key]) async {
     try {
-      final b = _cleanKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+      final b = (key ?? _cleanKey).currentContext?.findRenderObject() as RenderRepaintBoundary?;
       if (b == null) return;
       final img = await b.toImage(pixelRatio: 2);
       final data = await img.toByteData(format: ui.ImageByteFormat.png);
@@ -112,10 +136,27 @@ class _RouteScreenState extends State<RouteScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return FieldPage(children: [
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        if (_leaving) return;
+        _leaving = true;
+        final nav = Navigator.of(context);
+        try {
+          await _keepDrawnTrace();
+        } catch (_) {
+          // Never trap the user on this page if saving the picture fails.
+        }
+        nav.pop();
+      },
+      child: FieldPage(children: [
       TopBar(title: 'Pickup route', subtitle: '${widget.project.name} · ${widget.pickup.title}'),
       const SectionTitle('Your trace'),
-      _map(line: _raw, color: traceColor, width: 10, drawable: true, key: const ValueKey('trace-map')),
+      RepaintBoundary(
+        key: _rawKey,
+        child: _map(line: _raw, color: traceColor, width: 10, drawable: true, key: const ValueKey('trace-map')),
+      ),
       const Muted('Draw the route with your finger. Semi-transparent pink.'),
       BigButton('Clean up line', key: const ValueKey('clean-line'), style: BtnStyle.mint, onPressed: () {
         final c = _cam;
@@ -124,7 +165,8 @@ class _RouteScreenState extends State<RouteScreen> {
       const SectionTitle('After clean up'),
       RepaintBoundary(key: _cleanKey, child: _map(line: _clean, color: cleanColor, width: 8)),
       const Muted('Curves rounded, straight parts cleaned up. No GPS needed.'),
-    ]);
+    ]),
+    );
   }
 }
 

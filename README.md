@@ -8,10 +8,10 @@ Concrete field sampling for MERK inspectors (Flutter, iOS first).
 - Build: Codemagic workflow "MERK Crete Pro (iOS)" in `codemagic.yaml`.
 
 ## Screens
-Home (New Project, Master Mix, UW Measure, Pickup Request, Pick from Master) · Settings (Master sign-in, dispatch email, Flic) ·
+Home (New Project, Master Mix, UW Measure, Pickup Request, Pick from Master) · Settings (Master sign-in, dispatch email, Bluetooth remote) ·
 Projects → Days (WO) → Day (samples, Day Notes, Send to Master) → Sample (details, mix, timeline, results, unit weight, tiles) → Test Info.
 
-## Flic
+## Bluetooth remote
 1 click = next truck time (stamped on button-down) · 2 clicks = voice record the next test · hold = voice command (any test + value, no truck times).
 Pairing lives in Settings.
 

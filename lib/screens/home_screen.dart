@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../hub/wo_autofill.dart';
 import '../hub/work_orders.dart';
 import '../models.dart';
 import '../pickup/home_screen.dart' as pickup;
@@ -45,6 +46,8 @@ class HomeScreen extends StatelessWidget {
     }
     final wo = await pickMasterWorkOrder(context);
     if (wo == null || !context.mounted) return;
+    // A Pending day on this project and date takes the picked work order.
+    await autoFillPendingDays(store, [wo]);
     final day = await openWorkOrderDay(store, wo);
     if (!context.mounted) return;
     Navigator.of(context).push(fieldRoute(DayScreen(store: store, day: day)));
@@ -98,7 +101,7 @@ class HomeScreen extends StatelessWidget {
 Future<FieldDay> openWorkOrderDay(FieldStore store, MasterWorkOrder wo) async {
   FieldProject? project;
   for (final p in store.activeProjects) {
-    if ((p.hubProjectId != null && p.hubProjectId == wo.projectId) || (wo.projectNumber.isNotEmpty && p.number == wo.projectNumber)) {
+    if ((p.hubProjectId != null && p.hubProjectId == wo.projectId) || sameProjectNumber(p.number, wo.projectNumber)) {
       project = p;
       break;
     }

@@ -6,8 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:merk_field/flic/flic_service.dart';
-import 'package:merk_field/flic/flic_ui.dart';
+import 'package:merk_field/remote/remote_service.dart';
+import 'package:merk_field/remote/remote_ui.dart';
 import 'package:merk_field/models.dart';
 import 'package:merk_field/pickup/home_screen.dart' as pk;
 import 'package:merk_field/pickup/models.dart' as pkm;
@@ -73,9 +73,9 @@ void main() {
     await pickups.updatePickup(pick);
     store.sentPickups.add(pick.id);
     wirePickups(store, pickups, routePage: (p, proj) => RouteScreen(store: store, pickup: p, project: proj, showTiles: false, documentsDir: docs), docs: docs);
-    store.flic
-      ..status = FlicStatus.ready
-      ..buttonId = 'flic-1';
+    store.remote
+      ..status = RemoteStatus.ready
+      ..buttonId = 'remote-1';
 
     Future<void> size(double h) async {
       tester.view.physicalSize = Size(780, h);
@@ -127,13 +127,13 @@ void main() {
     await show(SettingsScreen(store: store, pickups: pickups, signedInOverride: false), h: 1960);
     pickups.settings.dispatchEmail = '';
     await shot('02_settings');
-    store.flic.status = FlicStatus.scanning;
+    store.remote.status = RemoteStatus.scanning;
     await show(SettingsScreen(store: store, pickups: pickups, signedInOverride: false));
     final ctx0 = tester.element(find.byType(SettingsScreen));
-    unawaited(showFlicPairingSheet(ctx0, store.flic));
+    unawaited(showRemotePairingSheet(ctx0, store.remote));
     await tester.pump(const Duration(milliseconds: 400));
-    await shot('02b_flic_pairing');
-    store.flic.status = FlicStatus.ready;
+    await shot('02b_remote_pairing');
+    store.remote.status = RemoteStatus.ready;
 
     await show(MixListScreen(store: store));
     await shot('03_master_mix_list');
@@ -166,6 +166,11 @@ void main() {
     await show(pk.PickupScreen(store: pickups, pickupId: pick.id), h: 2280);
     await scrollTo(find.text('Email'));
     await tester.tap(find.text('Email'));
+    // Email now draws the map card picture (real async) before opening the mail form.
+    for (var i = 0; i < 20; i++) {
+      await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 100)));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     await tester.pump(const Duration(milliseconds: 600));
     await tester.pump(const Duration(milliseconds: 600));
     ScaffoldMessenger.of(tester.element(find.text('Email'))).removeCurrentSnackBar();
@@ -205,9 +210,9 @@ void main() {
     await show(SampleScreen(store: store, day: day, sample: s3), h: 2200);
     await shot('15_sample_top_untapped');
     await show(SampleScreen(store: store, day: day, sample: s3), h: 1960);
-    await tester.tap(find.byKey(const ValueKey('flic-info')));
+    await tester.tap(find.byKey(const ValueKey('remote-info')));
     await tester.pump(const Duration(milliseconds: 400));
-    await shot('15b_sample_flic_info');
+    await shot('15b_sample_remote_info');
 
     s3.times[TruckTime.arrived] = DateTime(2026, 11, 28, 7, 42);
     s3.times[TruckTime.placed] = DateTime(2026, 11, 28, 7, 51);

@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../flic/flic_ui.dart';
+import '../remote/remote_ui.dart';
 import '../hub/hub_config.dart';
 import '../pickup/store.dart';
 import '../store.dart';
@@ -161,8 +161,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         style: const TextStyle(fontSize: 17, color: MerkColors.ink),
         decoration: merkInputDecoration(hint: 'name@company.com').copyWith(contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14)),
       ),
-      const SectionTitle('Flic'),
-      FlicCard(flic: widget.store.flic),
+      const SectionTitle('Bluetooth remote'),
+      RemoteCard(remote: widget.store.remote),
     ]);
   }
 }

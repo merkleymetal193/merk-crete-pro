@@ -59,7 +59,7 @@ class VoiceEngine {
     } catch (_) {}
   }
 
-  /// Flic double click: say the test name, beep, listen. Null = mic/speech off.
+  /// Bluetooth remote double click: say the test name, beep, listen. Null = mic/speech off.
   Future<String?> promptAndListen(String prompt) async {
     if (testListen != null) return testListen!('prompt', prompt);
     if (!await _init()) return null;
@@ -75,7 +75,7 @@ class VoiceEngine {
     }
   }
 
-  /// Flic hold: beep, then listen for "test value" commands.
+  /// Bluetooth remote hold: beep, then listen for "test value" commands.
   Future<String?> listenCommand() async {
     if (testListen != null) return testListen!('command', '');
     if (!await _init()) return null;
