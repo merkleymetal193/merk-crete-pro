@@ -10,6 +10,7 @@ import 'store.dart';
 import 'decimal_input.dart';
 import 'hooks.dart';
 import 'pickup_map.dart';
+import 'precise_location.dart';
 import 'theme.dart';
 
 class PickupScreen extends StatefulWidget {
@@ -215,6 +216,8 @@ class _PickupScreenState extends State<PickupScreen> {
         }
         return;
       }
+      // 1.0.0+13: iPhone set to approximate location: ask for precise first.
+      await requestPreciseLocation();
       final pos = await Geolocator.getCurrentPosition();
       pickup!.lat = pos.latitude;
       pickup!.lon = pos.longitude;
@@ -513,7 +516,12 @@ class _PickupScreenState extends State<PickupScreen> {
                           const SizedBox(height: 18),
                           const Text('Location', style: merkSectionStyle),
                           const SizedBox(height: 8),
-                          PickupMapTile(lat: p.lat, lon: p.lon, onPinMoved: _onPinMoved),
+                          PickupMapTile(
+                            lat: p.lat,
+                            lon: p.lon,
+                            onPinMoved: _onPinMoved,
+                            onSnapshot: pickupHooks.saveMapImage == null ? null : (png) => pickupHooks.saveMapImage!(p, png),
+                          ),
                           if (p.hasLocation) ...[
                             const SizedBox(height: 6),
                             const Text(

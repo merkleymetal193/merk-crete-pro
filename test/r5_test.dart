@@ -52,34 +52,33 @@ void main() {
   final proj = pm.Project(id: 'pp1', name: 'Prado Dam Spillway');
 
   group('M1: pickup from an edited day', () {
-    test("Baily's probe: day linked to wo-d, WO3-26-09999 typed and in Master, pickup WO blank -> the WO3-26-09999 record", () async {
-      final (s, _, d, hub) = await day([_dispatch, _row9999]);
+    test("Baily's probe: day linked to wo-d, WO3-26-09999 typed and in Master, pickup WO blank -> the linked record (1.0.0+13)", () async {
+      final (s, _, d, hub) = await day([_dispatch]);
       final pk = pm.Pickup(id: 'pk1', projectId: 'pp1', title: 'T', workOrder: '', dayId: d.id);
       final r = await s.sendPickup(pk, proj);
       expect(r.error, isNull);
-      expect(pickupWos(hub), ['wo-x']);
+      expect(pickupWos(hub), ['wo-d']);
     });
 
     test('pickup WO comma-joined (tests with their own WOs) -> still the day\'s typed WO record', () async {
-      final (s, _, d, hub) = await day([_dispatch, _row9999]);
+      final (s, _, d, hub) = await day([_dispatch]);
       final pk = pm.Pickup(id: 'pk1', projectId: 'pp1', title: 'T', workOrder: 'WO3-26-09999, WO3-26-00001', dayId: d.id);
       await s.sendPickup(pk, proj);
-      expect(pickupWos(hub), ['wo-x']);
+      expect(pickupWos(hub), ['wo-d']);
     });
 
     test('pickup WO stale (an older WO) -> the day\'s current typed WO record', () async {
       final (s, _, d, hub) = await day([
         _dispatch,
-        _row9999,
         {'id': 'wo-o', 'project_id': 'pr-x', 'wo_number': 'WO3-26-00001'},
       ]);
       final pk = pm.Pickup(id: 'pk1', projectId: 'pp1', title: 'T', workOrder: 'WO3-26-00001', dayId: d.id);
       await s.sendPickup(pk, proj);
-      expect(pickupWos(hub), ['wo-x']);
+      expect(pickupWos(hub), ['wo-d']);
     });
 
     test('day still on its linked WO: the pickup keeps the link', () async {
-      final (s, _, d, hub) = await day([_dispatch, _row9999], typed: 'D-77');
+      final (s, _, d, hub) = await day([_dispatch], typed: 'D-77');
       d.woNumber = 'D-77';
       final pk = pm.Pickup(id: 'pk1', projectId: 'pp1', title: 'T', workOrder: '', dayId: d.id);
       await s.sendPickup(pk, proj);
@@ -96,19 +95,25 @@ void main() {
   });
 
   group('S1: a pickup whose typed real WO is not in Master is held', () {
-    test('from a day: nothing written, not marked sent, queued as no work order, sent when the WO shows up', () async {
+    test('1.0.0+13: from a linked day the pickup goes to the linked record, the typed WO is written onto it', () async {
       final (s, _, d, hub) = await day([_dispatch]);
       final pk = pm.Pickup(id: 'pk1', projectId: 'pp1', title: 'T', workOrder: '', dayId: d.id);
       final r = await s.sendPickup(pk, proj);
-      expect(r.error?.reason, SendFail.noWorkOrder);
-      expect(r.queued, 1);
-      expect(hub.tests, isEmpty);
-      expect(s.sentPickups, isNot(contains('pk1')));
-      expect(s.needsWorkOrder('pickup', 'pk1'), isTrue);
-      hub.workOrders = [_dispatch, _row9999];
-      expect(await s.retryOutbox(), 1);
-      expect(pickupWos(hub), ['wo-x']);
+      expect(r.error, isNull);
+      expect(pickupWos(hub), ['wo-d']);
+      expect(hub.woWrites, ['wo-d=WO3-26-09999']);
       expect(s.sentPickups, contains('pk1'));
+    });
+
+    test('1.0.0+13: from a day linked to a record with a different real WO: held, nothing written', () async {
+      final (s, _, d, hub) = await day([_dispatch]);
+      d.workOrderId = 'wo-x';
+      await s.editDay(d, date: d.date, woNumber: 'WO3-26-00002');
+      final pk = pm.Pickup(id: 'pk1', projectId: 'pp1', title: 'T', workOrder: '', dayId: d.id);
+      final r = await s.sendPickup(pk, proj);
+      expect(r.error?.reason, SendFail.noWorkOrder);
+      expect(hub.tests, isEmpty);
+      expect(s.needsWorkOrder('pickup', 'pk1'), isTrue);
     });
 
     test('not from a day, typed real WO not in Master: held the same way', () async {
@@ -131,36 +136,22 @@ void main() {
     });
   });
 
-  group('S2: W0 and WO forms of the same WO', () {
-    test('Master stores W03-26-09999, day typed WO3-26-09999: sent to that record', () async {
-      final (s, _, d, hub) = await day([_dispatch, _zero9999]);
+  group('S2 (1.0.0+13): a linked day goes to its record whatever form is typed', () {
+    test('day typed W03-26-09999 on a Pending linked record: sent to it, the tidied WO written', () async {
+      final (s, _, d, hub) = await day([_dispatch], typed: 'W03-26-09999');
       final r = await s.sendDay(d);
       expect(r.error, isNull);
-      expect(hub.tests.firstWhere((x) => x['record_type'] == 'field_day_notes')['work_order_id'], 'wo-z');
+      expect(hub.tests.firstWhere((x) => x['record_type'] == 'field_day_notes')['work_order_id'], 'wo-d');
+      expect(hub.woWrites, ['wo-d=WO3-26-09999']);
     });
 
-    test('Master stores WO3-26-09999, day typed W03-26-09999: sent to that record', () async {
-      final (s, _, d, hub) = await day([_dispatch, _zeroLetter], typed: 'W03-26-09999');
+    test('linked record stores the zero form of the same WO: no change, sent to it', () async {
+      final (s, _, d, hub) = await day([_zero9999]);
+      d.workOrderId = 'wo-z';
       final r = await s.sendDay(d);
       expect(r.error, isNull);
-      expect(hub.tests.firstWhere((x) => x['record_type'] == 'field_day_notes')['work_order_id'], 'wo-y');
-    });
-
-    test('both forms exist as two different records: held, nothing written', () async {
-      final (s, _, d, hub) = await day([_dispatch, _zeroLetter, _zero9999]);
-      final r = await s.sendDay(d);
-      expect(r.error?.reason, SendFail.noWorkOrder);
-      expect(hub.tests, isEmpty);
-    });
-
-    test('a 0 elsewhere in the number is not treated as an O', () async {
-      final (s, _, d, hub) = await day([
-        _dispatch,
-        {'id': 'wo-q', 'project_id': 'pr-x', 'wo_number': 'WO3-26-O9999'},
-      ]);
-      final r = await s.sendDay(d);
-      expect(r.error?.reason, SendFail.noWorkOrder);
-      expect(hub.tests, isEmpty);
+      expect(hub.tests.single['work_order_id'], 'wo-z');
+      expect(hub.woWrites, isEmpty);
     });
   });
 
@@ -175,9 +166,17 @@ void main() {
       expect((await g.resolve(woNumber: 'W03-26-09999')).workOrderId, 'wo-y');
     });
 
-    test('both forms exist as two different records: held', () async {
-      final (g, _) = await gateway([_zeroLetter, _zero9999]);
+    test('both forms exist as two records on different projects: held', () async {
+      final (g, _) = await gateway([_zeroLetter, {..._zero9999, 'project_id': 'pr-other'}]);
       await expectLater(g.resolve(woNumber: 'WO3-26-09999'), throwsA(isA<SendError>().having((e) => e.reason, 'reason', SendFail.noWorkOrder)));
+    });
+
+    test('both forms exist on the same project and date: the oldest by created_at, then id (1.0.0+13 S2)', () async {
+      final (g, _) = await gateway([
+        {..._zero9999, 'created_at': '2026-12-02T00:00:00Z'},
+        {..._zeroLetter, 'created_at': '2026-12-01T00:00:00Z'},
+      ]);
+      expect((await g.resolve(woNumber: 'WO3-26-09999')).workOrderId, 'wo-y');
     });
 
     test('a 0 elsewhere in the number is not treated as an O', () async {

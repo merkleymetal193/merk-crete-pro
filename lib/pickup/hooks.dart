@@ -23,6 +23,11 @@ class PickupHooks {
 
   /// The traced route as a PNG for Share (null when nothing traced).
   Future<Uint8List?> Function(Pickup pickup)? routeImage;
+
+  /// 1.0.0+13: the pin map snapshot (`map_<id>.png`): save when the pin is set,
+  /// read for the combined pickup map picture (null when none saved).
+  Future<void> Function(Pickup pickup, Uint8List png)? saveMapImage;
+  Future<Uint8List?> Function(Pickup pickup)? mapImage;
 }
 
 final pickupHooks = PickupHooks();

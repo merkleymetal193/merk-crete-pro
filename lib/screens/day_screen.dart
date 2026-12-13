@@ -6,6 +6,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../hub/field_hub.dart';
+import '../hub/wo_autofill.dart';
+import '../hub/work_orders.dart';
 import '../models.dart';
 import '../store.dart';
 import '../theme.dart';
@@ -73,6 +75,45 @@ class _DayScreenState extends State<DayScreen> {
     unawaited(store.retryOutbox());
   }
 
+  /// 1.0.0+13: the day's Project box (Waiting on project). Type the project
+  /// number, or Pick from Master. Once it matches Master the day links and the
+  /// queue sends.
+  Future<void> _editProject() async {
+    final project = store.projectOfDay(day);
+    if (project == null) return;
+    var number = '';
+    final ok = await showFieldDialog<bool>(
+      context,
+      (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+          const Text('Project', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+          LabeledField(key: const ValueKey('edit-day-project'), label: 'Project number', autocorrect: false, onChanged: (v) => number = v),
+          BigButton('Pick from Master', key: const ValueKey('edit-day-project-pick'), style: BtnStyle.mint, onPressed: () async {
+            if (!WorkOrderSource().signedIn) {
+              toast(ctx, 'Sign in to Master in Settings first.');
+              return;
+            }
+            final wo = await pickMasterWorkOrder(ctx);
+            if (wo == null || !ctx.mounted) return;
+            await store.enterProjectNumber(project, day, number: wo.projectNumber, hubProjectId: wo.projectId, workOrderId: wo.id, woNumber: wo.number, contractor: wo.contractor);
+            if (ctx.mounted) Navigator.pop(ctx, false);
+            unawaited(store.retryOutbox());
+          }),
+          Row(children: [
+            Expanded(child: BigButton('Cancel', style: BtnStyle.outlineInk, onPressed: () => Navigator.pop(ctx, false))),
+            const SizedBox(width: 10),
+            Expanded(child: BigButton('Save', key: const ValueKey('edit-day-project-save'), onPressed: () => Navigator.pop(ctx, true))),
+          ]),
+        ]),
+      ),
+    );
+    if (ok != true || !mounted || number.trim().isEmpty) return;
+    await store.enterProjectNumber(project, day, number: number);
+    // Matched in Master (same project number and date): the day links.
+    await autoFillFromMaster(store);
+    unawaited(store.retryOutbox());
+  }
+
   /// Pickup Request from this day: choose which tests go on it (all by
   /// default), then open the pickup linked to this day and filled from them.
   Future<void> _pickup() async {
@@ -129,6 +170,8 @@ class _DayScreenState extends State<DayScreen> {
             LabeledField(key: const ValueKey('day-edit-date'), label: 'Date', value: mdy(day.date), onTap: _editDay),
             LabeledField(key: const ValueKey('day-edit-wo'), label: 'Work order', value: woShown(day.woNumber), onTap: _editDay),
           ),
+          if (project != null && project.number.trim().isEmpty && (project.hubProjectId ?? '').isEmpty)
+            LabeledField(key: const ValueKey('day-edit-project'), label: 'Project', value: 'Waiting on project', onTap: _editProject),
           const SizedBox(height: 12),
           for (final s in samples)
             ListRow(
@@ -194,7 +237,9 @@ String sendBanner(SendOutcome r) {
   if (r.skipped > 0) parts.add('${r.skipped} already sent, skipped.');
   final e = r.error;
   if (e != null) {
-    if (e.reason == SendFail.signIn && r.queued > 0) {
+    if (e.detail == waitingOnProjectDetail) {
+      parts.add(waitingOnProjectMessage);
+    } else if (e.reason == SendFail.signIn && r.queued > 0) {
       parts.add('Sign in to Master in Settings. Saved and will send after you sign in.');
     } else if (e.reason == SendFail.offline) {
       parts.add(e.message);

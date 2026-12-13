@@ -6,6 +6,16 @@ import '../theme.dart';
 import '../widgets/common.dart';
 import 'day_screen.dart';
 
+/// 1.0.0+13: a project with no number shows "Waiting on project · date ·
+/// N samples" (its newest day). Null for a project that has its number.
+String? waitingProjectLine(FieldStore store, FieldProject p) {
+  if (p.number.trim().isNotEmpty || (p.hubProjectId ?? '').isNotEmpty) return null;
+  final days = store.daysNewestFirst(p);
+  if (days.isEmpty) return 'Waiting on project';
+  final d = days.first;
+  return 'Waiting on project · ${mdy(d.date)} · ${d.samples.length} ${d.samples.length == 1 ? 'sample' : 'samples'}';
+}
+
 class ProjectsScreen extends StatelessWidget {
   const ProjectsScreen({super.key, required this.store});
   final FieldStore store;
@@ -54,7 +64,7 @@ class ProjectsScreen extends StatelessWidget {
         for (final p in store.activeProjects)
           ListRow(
             title: p.displayName,
-            lines: [if (p.name.trim().isNotEmpty) p.number],
+            lines: [if (p.name.trim().isNotEmpty) waitingProjectLine(store, p) ?? p.number],
             onTap: () => Navigator.of(context).push(fieldRoute(ProjectDaysScreen(store: store, project: p))),
             onLongPress: () async {
               if (!await confirm(context, title: 'Delete this project?', body: 'Its days and samples are removed from this phone. Anything already sent stays in Master.')) return;

@@ -24,6 +24,7 @@ void wirePickups(FieldStore store, PickupStore pickups, {Widget Function(pk.Pick
   pickupHooks.onSend = (p, proj, {bool emailed = false}) async {
     final r = await store.sendPickup(p, proj, emailed: emailed);
     if (r.error == null) return null;
+    if (r.error!.detail == waitingOnProjectDetail) return waitingOnProjectMessage;
     if (r.error!.reason == SendFail.offline) return 'Saved, will send when signal returns.';
     if (r.error!.reason == SendFail.signIn) return 'Emailed. Sign in to Master in Settings and it will save to the hub too.';
     return r.error!.message;
@@ -32,6 +33,21 @@ void wirePickups(FieldStore store, PickupStore pickups, {Widget Function(pk.Pick
     await store.deletePickupFromHub(id);
   };
   pickupHooks.routePage = routePage;
+  pickupHooks.saveMapImage = (p, png) async {
+    try {
+      final dir = docs ?? await getApplicationDocumentsDirectory();
+      await File('${dir.path}/map_${p.id}.png').writeAsBytes(png, flush: true);
+    } catch (_) {}
+  };
+  pickupHooks.mapImage = (p) async {
+    try {
+      final dir = docs ?? await getApplicationDocumentsDirectory();
+      final f = File('${dir.path}/map_${p.id}.png');
+      return f.existsSync() ? await f.readAsBytes() : null;
+    } catch (_) {
+      return null;
+    }
+  };
   pickupHooks.routeImage = (p) async {
     try {
       final dir = docs ?? await getApplicationDocumentsDirectory();

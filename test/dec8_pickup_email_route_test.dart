@@ -112,7 +112,7 @@ void main() {
       final opened = await tapEmail(tester, s.pickups, s.p);
       expect(opened, isTrue);
       expect(calls, ['native:dispatch@example.com']);
-      expect(nativeAttachments.map((a) => a.name).toList(), ['pickup-map.png', 'pickup-route.png', 'cooler.jpg']);
+      expect(nativeAttachments.map((a) => a.name).toList(), ['pickup-map.png', 'pickup-route.png', 'cooler.jpg'], reason: '1.0.0+13: this route file is not a readable picture, so it goes on its own');
       expect(find.textContaining('Use Share if you also need'), findsNothing);
     });
 
@@ -214,7 +214,8 @@ void main() {
         expect((s.store.pickupRoutes[s.p.id] as List?)?.length ?? 0, greaterThanOrEqualTo(2));
         await scrollTo(tester, tr);
         expect(find.byKey(const ValueKey('pickup-route-picture')), findsOneWidget);
-        await expectLater(find.byType(MaterialApp), matchesGoldenFile('/workspace/crete-dec11-shots/dec8_test_golden/pickup_screen_after_route_${clean ? 'cleaned' : 'drawn'}.png'));
+        // Always compared (golden kept in test/goldens/, nothing written to /workspace).
+        await expectLater(find.byType(MaterialApp), matchesGoldenFile('goldens/pickup_screen_after_route_${clean ? 'cleaned' : 'drawn'}.png'));
 
         var got = <PickupAttachment>[];
         pickupNativeEmail = ({required recipient, required subject, required body, required attachments}) async {
@@ -222,7 +223,9 @@ void main() {
           return true;
         };
         await tapEmail(tester, s.pickups, s.p);
-        expect(got.map((a) => a.name), contains('pickup-route.png'));
+        // 1.0.0+13: the route is inside the one combined map picture.
+        expect(got.map((a) => a.name), contains('pickup-map.png'));
+        expect(got.map((a) => a.name), isNot(contains('pickup-route.png')));
       });
     }
   });

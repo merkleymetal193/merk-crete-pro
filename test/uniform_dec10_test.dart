@@ -173,7 +173,8 @@ void main() {
   });
 
   test('Edit Date / Work Order re-queues a sent sample and Master gets the new WO on the same row', () async {
-    final hub = FakeHub();
+    // 1.0.0+13: the link is kept; the linked record was Pending, so it takes the new WO.
+    final hub = FakeHub()..woRecords['wo-3715'] = '';
     final store = testStore(hub: hub);
     final p = FieldProject(id: 'p1', name: 'Prado Dam Spillway', number: '26-0412');
     store.projects = [p];
@@ -187,5 +188,20 @@ void main() {
     expect(hub.inserts, inserts, reason: 'same rows, no second copy');
     expect(hub.count('concrete_sample'), 1);
     expect(hub.rows['concrete_sample|${s.id}']!.details['work_order_number'], 'WO3-26-03720');
+    expect(d.workOrderId, isNotNull, reason: '1.0.0+13: the link is kept');
+  });
+
+  test('1.0.0+13: a linked record that already has a different real WO stops the send (held, never dropped)', () async {
+    final hub = FakeHub()..woRecords['wo-3715'] = 'WO3-26-03715';
+    final store = testStore(hub: hub);
+    final p = FieldProject(id: 'p1', name: 'Prado Dam Spillway', number: '26-0412');
+    store.projects = [p];
+    final d = await store.addDay(p, date: DateTime(2026, 12, 10), woNumber: 'WO3-26-03715', workOrderId: 'wo-3715');
+    final s = await _sample(store, d);
+    await store.editDay(d, date: d.date, woNumber: 'WO3-26-03720');
+    expect(d.workOrderId, 'wo-3715');
+    final r = await store.sendSample(s);
+    expect(r.error?.reason, SendFail.noWorkOrder);
+    expect(hub.writes, isEmpty);
   });
 }

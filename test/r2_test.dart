@@ -84,7 +84,7 @@ void main() {
     expect(d.woNumber, 'WO3-26-03999');
   });
 
-  test('editing the WO drops the Master link; a date-only edit keeps it', () async {
+  test('1.0.0+13: editing the WO keeps the Master link, and so does a date-only edit', () async {
     final (store, _, d) = await pending();
     d
       ..workOrderId = 'wo-a'
@@ -92,7 +92,7 @@ void main() {
     await store.editDay(d, date: DateTime(2026, 12, 11), woNumber: 'WO3-26-03715');
     expect(d.workOrderId, 'wo-a');
     await store.editDay(d, date: DateTime(2026, 12, 11), woNumber: 'WO3-26-03720');
-    expect(d.workOrderId, isNull);
+    expect(d.workOrderId, 'wo-a');
   });
 
   test('a Pending day linked from Master keeps its link when the real WO is typed', () async {

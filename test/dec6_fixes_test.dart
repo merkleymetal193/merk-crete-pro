@@ -21,7 +21,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support.dart';
 
-const _out = '/workspace/screenshots-merk-fixes-dec6/crete-pro';
+/// Review pictures are written only when MERK_SHOTS_OUT is set.
+final String _out = Platform.environment['MERK_SHOTS_OUT'] ?? '';
 
 /// FakeHub that remembers how each send was routed.
 class RoutingHub extends FakeHub {
@@ -181,12 +182,13 @@ void main() {
     await store.sendDay(d);
     expect(hub.rows['concrete_sample|${s.id}']!.testDate, '2026-12-07');
     await store.editDay(d, date: DateTime(2026, 12, 5), woNumber: 'WO1-26-00005');
-    // Dec 10 r2 (Chris): a new WO drops the old Master link, so the send
-    // goes to the WO shown (was: the old link stayed).
-    expect(d.workOrderId, isNull);
+    // 1.0.0+13 (Chris): the Master link is kept; the send goes to the linked
+    // record by its id with the WO shown.
+    expect(d.workOrderId, isNotNull);
+    final linked = d.workOrderId;
     final n = hub.calls.length;
     await store.retryOutbox();
-    expect(hub.calls[n], (null, 'WO1-26-00005'));
+    expect(hub.calls[n], (linked, 'WO1-26-00005'));
     expect(hub.rows['concrete_sample|${s.id}']!.details['work_order_number'], 'WO1-26-00005');
     expect(hub.count('concrete_sample'), 1);
     expect(hub.count('field_day_notes'), 1);
@@ -303,6 +305,7 @@ void main() {
     });
 
     Future<void> shot(String name) async {
+      if (_out.isEmpty) return;
       await tester.pump(const Duration(milliseconds: 400));
       await tester.runAsync(() async {
         final boundary = tester.renderObject(find.byKey(const ValueKey('shot'))) as RenderRepaintBoundary;

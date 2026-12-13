@@ -46,18 +46,18 @@ void main() {
   Map<String, dynamic> row(HttpFakeHub h) => h.tests.firstWhere((x) => x['record_type'] == 'pickup_request');
 
   for (final pw in ['', 'WO3-26-00001', 'WO3-26-09999, WO3-26-00001', 'Pending']) {
-    test("Baily's probe: pickup WO [$pw], day typed WO3-26-09999: row linked to wo-x says WO3-26-09999", () async {
-      final (s, d, hub) = await day([_dispatch, _row9999, _row0001]);
+    test("Baily's probe: pickup WO [$pw], day typed WO3-26-09999: row linked to wo-d (1.0.0+13: the day's link) says WO3-26-09999", () async {
+      final (s, d, hub) = await day([_dispatch, _row0001]);
       await s.sendPickup(pm.Pickup(id: 'pk1', projectId: 'pp1', title: 'T', workOrder: pw, dayId: d.id), proj);
-      expect(row(hub)['work_order_id'], 'wo-x');
+      expect(row(hub)['work_order_id'], 'wo-d');
       expect((row(hub)['details'] as Map)['work_order_number'], 'WO3-26-09999');
     });
   }
 
   test('day typed in the zero form: the row says the tidied WO', () async {
-    final (s, d, hub) = await day([_dispatch, _row9999], typed: 'W03-26-09999');
+    final (s, d, hub) = await day([_dispatch], typed: 'W03-26-09999');
     await s.sendPickup(pm.Pickup(id: 'pk1', projectId: 'pp1', title: 'T', workOrder: '', dayId: d.id), proj);
-    expect(row(hub)['work_order_id'], 'wo-x');
+    expect(row(hub)['work_order_id'], 'wo-d');
     expect((row(hub)['details'] as Map)['work_order_number'], 'WO3-26-09999');
   });
 

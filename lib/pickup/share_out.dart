@@ -90,6 +90,91 @@ Future<Uint8List> renderMapCard({required double lat, required double lon}) asyn
   return bd!.buffer.asUint8List();
 }
 
+/// 1.0.0+13: one combined pickup map picture: the pin map snapshot on top
+/// (the drawn map card when no snapshot was saved) and the traced route
+/// snapshot below. Null when the pickup has no location.
+Future<Uint8List?> combinedPickupMap(Pickup pickup) async => (await combinedPickupMapParts(pickup))?.$1;
+
+/// The combined picture and whether the route picture is in it.
+Future<(Uint8List, bool)?> combinedPickupMapParts(Pickup pickup) async {
+  if (!pickup.hasLocation) return null;
+  Future<ui.Image?> decode(Uint8List? bytes) async {
+    if (bytes == null || bytes.isEmpty) return null;
+    try {
+      final codec = await ui.instantiateImageCodec(bytes);
+      return (await codec.getNextFrame()).image;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Uint8List? snap;
+  try {
+    snap = await pickupHooks.mapImage?.call(pickup);
+  } catch (_) {}
+  var pin = await decode(snap);
+  pin ??= await decode(await renderMapCard(lat: pickup.lat!, lon: pickup.lon!));
+  Uint8List? routeBytes;
+  try {
+    routeBytes = await pickupHooks.routeImage?.call(pickup);
+  } catch (_) {}
+  final route = await decode(routeBytes);
+  if (pin == null) return null;
+
+  const w = 1200.0;
+  const pad = 40.0;
+  const inner = w - pad * 2;
+  TextPainter text(String t, double size, FontWeight weight, Color color) => TextPainter(
+        text: TextSpan(text: t, style: TextStyle(fontFamily: 'Inter', fontSize: size, fontWeight: weight, color: color)),
+        textDirection: TextDirection.ltr,
+      )..layout(maxWidth: inner);
+  final totals = [
+    if (pickup.totalCylinders > 0 || pickup.totalBeams == 0) '${pickup.totalCylinders} cylinders',
+    if (pickup.totalBeams > 0) '${pickup.totalBeams} beams',
+  ].join(' · ');
+  final title = text('Specimen pickup · ${pickup.title}', 40, FontWeight.w700, MerkColors.ink);
+  final sub = text('$totals · ${shortDateTime(pickup.date)} · ${pickup.lat!.toStringAsFixed(5)}, ${pickup.lon!.toStringAsFixed(5)}', 26, FontWeight.w500, MerkColors.muted);
+  final pinLabel = text('Pickup pin', 32, FontWeight.w700, MerkColors.ink);
+  final routeLabel = text('Route', 32, FontWeight.w700, MerkColors.ink);
+  double hOf(ui.Image i) => inner * i.height / i.width;
+  var h = pad + title.height + 8 + sub.height + 40 + pinLabel.height + 16 + hOf(pin) + pad;
+  if (route != null) h += 40 + routeLabel.height + 16 + hOf(route);
+
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder, Rect.fromLTWH(0, 0, w, h));
+  canvas.drawRect(Rect.fromLTWH(0, 0, w, h), Paint()..color = const Color(0xFFF1F5F8));
+  var y = pad;
+  title.paint(canvas, Offset(pad, y));
+  y += title.height + 8;
+  sub.paint(canvas, Offset(pad, y));
+  y += sub.height + 40;
+  void picture(TextPainter label, ui.Image img) {
+    label.paint(canvas, Offset(pad, y));
+    y += label.height + 16;
+    final dst = Rect.fromLTWH(pad, y, inner, hOf(img));
+    final r = RRect.fromRectAndRadius(dst, const Radius.circular(24));
+    canvas.save();
+    canvas.clipRRect(r);
+    canvas.drawImageRect(img, Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()), dst, Paint()..filterQuality = FilterQuality.medium);
+    canvas.restore();
+    canvas.drawRRect(r, Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3
+      ..color = const Color(0xFFCCD6DE));
+    y += dst.height;
+  }
+
+  picture(pinLabel, pin);
+  if (route != null) {
+    y += 40;
+    picture(routeLabel, route);
+  }
+  final image = await recorder.endRecording().toImage(w.toInt(), h.ceil());
+  final bd = await image.toByteData(format: ui.ImageByteFormat.png);
+  if (bd == null) return null;
+  return (bd.buffer.asUint8List(), route != null);
+}
+
 /// Opens the mail app (tests swap this out).
 Future<bool> Function(Uri uri) pickupLaunchUrl = launchUrl;
 
@@ -104,11 +189,17 @@ class PickupAttachment {
 
 Future<List<PickupAttachment>> pickupAttachments(Pickup pickup) async {
   final files = <PickupAttachment>[];
-  if (pickup.hasLocation) {
+  // 1.0.0+13: one combined picture (pin map on top, route below).
+  final parts = await combinedPickupMapParts(pickup);
+  final combined = parts?.$1;
+  if (combined != null) {
+    files.add(PickupAttachment(combined, 'pickup-map.png', 'image/png'));
+  } else if (pickup.hasLocation) {
     final bytes = await renderMapCard(lat: pickup.lat!, lon: pickup.lon!);
     files.add(PickupAttachment(bytes, 'pickup-map.png', 'image/png'));
   }
-  final route = await pickupHooks.routeImage?.call(pickup);
+  // The route is in the combined picture; on its own only without a pin.
+  final route = parts != null && parts.$2 ? null : await pickupHooks.routeImage?.call(pickup);
   if (route != null) {
     files.add(PickupAttachment(route, 'pickup-route.png', 'image/png'));
   }

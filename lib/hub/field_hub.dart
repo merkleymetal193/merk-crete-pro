@@ -18,12 +18,23 @@ enum SendFail {
   refused,
 }
 
+/// 1.0.0+13: detail of a send that waits because its project has no number yet.
+const waitingOnProjectDetail = 'waitingProject';
+const waitingOnProjectMessage = 'Waiting on project. Saved, will send once the project number is in.';
+
+/// 1.0.0+13: detail of a send held because the typed WO is already on a
+/// different Master record (it is not written onto the linked Pending one).
+const woOnOtherRecordDetail = 'woOnOtherRecord';
+const woOnOtherRecordMessage = 'That WO is already on another Master record. Check the WO number.';
+
 class SendError implements Exception {
   const SendError(this.reason, [this.detail = '']);
   final SendFail reason;
   final String detail;
 
-  String get message => switch (reason) {
+  String get message => detail == woOnOtherRecordDetail
+      ? woOnOtherRecordMessage
+      : switch (reason) {
         SendFail.offline => 'Saved, will send when signal returns.',
         SendFail.signIn => 'Sign in to Master in Settings first.',
         SendFail.noWorkOrder => "That work order isn't in Master. Pick the day's work order from Master.",
@@ -178,16 +189,29 @@ class SupabaseHubGateway implements HubGateway {
       Map<String, dynamic>? wo;
       if (workOrderId != null && workOrderId.isNotEmpty) {
         wo = await _c.from('work_orders').select('id, project_id, wo_number').eq('id', workOrderId).maybeSingle();
-        // r4: a send never goes to a record whose WO differs from the WO shown.
-        // The typed real WO wins when it is its own Master record; when it is
-        // not in Master the send is held ("Needs a Master work order").
+        // 1.0.0+13: a day linked to a Master record always sends to that
+        // record by its id, whatever WO is typed. A typed real WO is written
+        // onto a Pending record as its real WO number. It stops only when the
+        // record already has a different real WO.
         final typed = normalizeWo(woNumber);
-        if (wo != null && isValidWo(typed) && normalizeWo((wo['wo_number'] ?? '').toString()) != typed) {
-          wo = await _findByNumber(companyId, woNumber);
-          if (wo == null) {
-            // r5: a pickup whose typed real WO isn't in Master is held too.
-            if (requireWorkOrder || isValidWo(typed)) throw const SendError(SendFail.noWorkOrder);
-            return HubTarget(companyId: companyId, userId: user.id);
+        if (wo != null && isValidWo(typed)) {
+          final current = (wo['wo_number'] ?? '').toString();
+          if (isValidWo(current)) {
+            if (normalizeWo(current) != typed) throw const SendError(SendFail.noWorkOrder, 'linked record has a different WO');
+          } else {
+            // 1.0.0+13: a typed WO already on a different Master record is
+            // never written onto this one; the send is held (same as a
+            // linked record with a different real WO).
+            if (await _onOtherRecord(companyId, typed, workOrderId)) throw const SendError(SendFail.noWorkOrder, woOnOtherRecordDetail);
+            try {
+              final done = await _c.from('work_orders').update({'wo_number': typed}).eq('id', workOrderId).select('id, project_id, wo_number');
+              if (done.isNotEmpty) wo = Map<String, dynamic>.from(done.first);
+            } catch (e) {
+              // The send still goes to the linked record; only no signal or
+              // signed out stops it (the WO is written on the next send).
+              final err = classifyError(e);
+              if (err.reason == SendFail.offline || err.reason == SendFail.signIn) throw err;
+            }
           }
         }
       }
@@ -195,7 +219,7 @@ class SupabaseHubGateway implements HubGateway {
         // r5: same lookup as a linked day, so the W03-… form is found too.
         wo = isValidWo(woNumber)
             ? await _findByNumber(companyId, woNumber)
-            : await _c.from('work_orders').select('id, project_id, wo_number').eq('company_id', companyId).eq('wo_number', woNumber.trim()).limit(1).maybeSingle();
+            : await _c.from('work_orders').select('id, project_id, wo_number').eq('company_id', companyId).eq('wo_number', woNumber.trim()).order('created_at', ascending: true).order('id', ascending: true).limit(1).maybeSingle();
       }
       if (wo == null) {
         // r5: a pickup that names a real WO not in Master is held, not sent unlinked.
@@ -208,8 +232,38 @@ class SupabaseHubGateway implements HubGateway {
     }
   }
 
+  /// 1.0.0+13: a Master record other than [workOrderId] has this WO (any
+  /// case, spaces around it, or the W0 zero form: every form normalizeWo
+  /// treats as the same number) and is on a different project or a different
+  /// date (work_date, the date Pick from Master uses). Same project and same
+  /// date is the same job with another skill (e.g. nuke + concrete), not a
+  /// duplicate. A record with a date on one side only counts as different.
+  Future<bool> _onOtherRecord(String companyId, String woNumber, String workOrderId) async {
+    final tidy = normalizeWo(woNumber);
+    // Case-insensitive lookup on the digits, then the same rule as everywhere
+    // else (normalizeWo) decides which rows really are this WO.
+    final like = isValidWo(tidy) ? '%${tidy.substring(2)}%' : woNumber.trim();
+    final rows = isValidWo(tidy)
+        ? await _c.from('work_orders').select('id, project_id, work_date, wo_number').eq('company_id', companyId).ilike('wo_number', like)
+        : await _c.from('work_orders').select('id, project_id, work_date, wo_number').eq('company_id', companyId).eq('wo_number', woNumber.trim());
+    final others = <Map<String, dynamic>>[];
+    for (final r in rows as List) {
+      final m = Map<String, dynamic>.from(r as Map);
+      if (m['id'].toString() == workOrderId) continue;
+      final stored = (m['wo_number'] ?? '').toString();
+      if (normalizeWo(stored) == tidy || stored.trim() == woNumber.trim()) others.add(m);
+    }
+    if (others.isEmpty) return false;
+    final linked = await _c.from('work_orders').select('id, project_id, work_date').eq('id', workOrderId).maybeSingle();
+    return others.any((o) => o['project_id'] != linked?['project_id'] || _dayOf(o['work_date']) != _dayOf(linked?['work_date']));
+  }
+
+  static String _dayOf(Object? v) => v == null ? '' : '$v'.split('T').first;
+
   /// The Master record with exactly this WO number (typed form first, then
-  /// the tidied form).
+  /// the tidied form). 1.0.0+13: several records for the number are the same
+  /// job (same project and same date) -> the oldest by created_at, then by
+  /// id, always; different jobs -> null (held, never guessed).
   Future<Map<String, dynamic>?> _findByNumber(String companyId, String woNumber) async {
     final names = <String>{woNumber.trim(), normalizeWo(woNumber)};
     // r5: Master may store the zero form (W03-…) for the letter form (WO3-…).
@@ -218,11 +272,22 @@ class SupabaseHubGateway implements HubGateway {
     if (isValidWo(tidy)) names.add('W0${tidy.substring(2)}');
     final hits = <String, Map<String, dynamic>>{};
     for (final n in names) {
-      final hit = await _c.from('work_orders').select('id, project_id, wo_number').eq('company_id', companyId).eq('wo_number', n).limit(1).maybeSingle();
-      if (hit != null) hits[hit['id'].toString()] = hit;
+      final rows = await _c.from('work_orders').select('id, project_id, wo_number, work_date, created_at').eq('company_id', companyId).eq('wo_number', n);
+      for (final r in rows as List) {
+        final m = Map<String, dynamic>.from(r as Map);
+        hits[m['id'].toString()] = m;
+      }
     }
-    // Two different records for the same WO: don't guess.
-    return hits.length == 1 ? hits.values.first : null;
+    if (hits.isEmpty) return null;
+    final list = hits.values.toList();
+    final first = list.first;
+    final sameJob = list.every((h) => h['project_id'] == first['project_id'] && _dayOf(h['work_date']) == _dayOf(first['work_date']));
+    if (!sameJob) return null; // different jobs: don't guess
+    list.sort((a, b) {
+      final c = (a['created_at'] ?? '').toString().compareTo((b['created_at'] ?? '').toString());
+      return c != 0 ? c : a['id'].toString().compareTo(b['id'].toString());
+    });
+    return list.first;
   }
 
   @override

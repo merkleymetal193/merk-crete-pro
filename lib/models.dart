@@ -379,8 +379,9 @@ String _fnv(String s) {
 
 /// A work date / work session under a project (one work order).
 class FieldDay {
-  FieldDay({required this.id, required this.date, this.woNumber = '', this.workOrderId, this.contractor = '', this.notes = '', this.notesSentHash, List<FieldSample>? samples, List<FieldSample>? deletedSamples, DateTime? createdAt, this.lastSampleNumber = 0, this.deletedAt, this.notesQueuedAtDelete = false})
+  FieldDay({required this.id, required this.date, this.woNumber = '', this.workOrderId, this.contractor = '', this.notes = '', this.notesSentHash, List<FieldSample>? samples, List<FieldSample>? deletedSamples, DateTime? createdAt, this.lastSampleNumber = 0, this.deletedAt, this.notesQueuedAtDelete = false, Map<String, int>? reservedNumbers})
       : samples = samples ?? [],
+        reservedNumbers = reservedNumbers ?? {},
         deletedSamples = deletedSamples ?? [],
         createdAt = createdAt ?? DateTime.now();
 
@@ -395,6 +396,11 @@ class FieldDay {
 
   /// Recently Deleted: restorable, never sent, hub rows untouched.
   List<FieldSample> deletedSamples;
+
+  /// 1.0.0+13: numbers of samples deleted permanently whose hub delete is
+  /// still queued (sample id -> number). Held until the hub delete succeeds,
+  /// so the number is never given out twice.
+  final Map<String, int> reservedNumbers;
   DateTime createdAt;
 
   /// Highest sample number ever used on this day (deleted ones too), so a
@@ -408,9 +414,26 @@ class FieldDay {
   /// Deleted; Restore queues them again.
   bool notesQueuedAtDelete;
 
-  int get nextSampleNumber {
-    final maxLive = [...samples, ...deletedSamples].fold<int>(0, (m, s) => s.number > m ? s.number : m);
-    return (maxLive > lastSampleNumber ? maxLive : lastSampleNumber) + 1;
+  /// 1.0.0+13: a new sample takes the lowest open number. A number is taken
+  /// by a sample on the day, by one in Recently Deleted whose rows are in
+  /// Master, or by one deleted permanently whose hub delete is still queued
+  /// (so its field sample ID is never used twice).
+  int get nextSampleNumber => lowestOpenNumber();
+
+  /// Lowest open number, not counting [skip] (the sample being moved).
+  int lowestOpenNumber({FieldSample? skip}) {
+    final used = <int>{
+      for (final s in samples)
+        if (!identical(s, skip)) s.number,
+      for (final s in deletedSamples)
+        if (!identical(s, skip) && (s.sentAt != null || s.hubTouched)) s.number,
+      ...reservedNumbers.values,
+    };
+    var n = 1;
+    while (used.contains(n)) {
+      n++;
+    }
+    return n;
   }
 
   Map<String, dynamic> toJson() => {
@@ -427,6 +450,7 @@ class FieldDay {
         'lastSampleNumber': lastSampleNumber,
         if (deletedAt != null) 'deletedAt': deletedAt!.toIso8601String(),
         if (notesQueuedAtDelete) 'notesQueuedAtDelete': true,
+        if (reservedNumbers.isNotEmpty) 'reservedNumbers': reservedNumbers,
       };
 
   factory FieldDay.fromJson(Map<String, dynamic> j) => FieldDay(
@@ -443,6 +467,9 @@ class FieldDay {
         lastSampleNumber: (j['lastSampleNumber'] as num?)?.toInt() ?? 0,
         deletedAt: _dt(j['deletedAt']),
         notesQueuedAtDelete: j['notesQueuedAtDelete'] == true,
+        reservedNumbers: {
+          for (final e in ((j['reservedNumbers'] as Map?) ?? const {}).entries) e.key.toString(): (e.value as num).toInt(),
+        },
       );
 }
 
@@ -487,6 +514,11 @@ class FieldProject {
         deletedAt: _dt(j['deletedAt']),
       );
 }
+
+/// 1.0.0+13: a project with no project number (and not from Master) whose day
+/// has no Master record yet. It saves on the phone as "Waiting on project";
+/// its sends wait in the queue until the project number is in.
+bool waitingOnProject(FieldProject p, FieldDay d) => p.number.trim().isEmpty && (p.hubProjectId ?? '').isEmpty && (d.workOrderId ?? '').isEmpty;
 
 /// A real work order is only WO + 1 digit, "-", 2 digits, "-", 5 digits
 /// (WO1-26-12345). A zero may stand in for the letter O (W01-26-12345).

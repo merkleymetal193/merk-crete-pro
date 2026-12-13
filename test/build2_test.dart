@@ -127,7 +127,7 @@ void main() {
     expect(s.sentAt, isNotNull);
   });
 
-  test('M3 sample numbers (and WO-C## ids) are never reused after a delete', () async {
+  test('M3 (1.0.0+13) a new sample takes the lowest open number after a permanent delete', () async {
     final f = await fresh();
     await f.store.addSample(f.day);
     final s2 = await f.store.addSample(f.day);
@@ -135,9 +135,9 @@ void main() {
     await f.store.deleteSample(f.day, s2);
     final s3 = await f.store.addSample(f.day);
     expect(id2, 'WO1-26-31540-C02');
-    expect(effectiveInfo(s3, 'field_sample_id', day: f.day), 'WO1-26-31540-C03');
+    expect(effectiveInfo(s3, 'field_sample_id', day: f.day), 'WO1-26-31540-C02');
     final back = FieldDay.fromJson(jsonDecode(jsonEncode(f.day.toJson())) as Map<String, dynamic>);
-    expect(back.nextSampleNumber, 4);
+    expect(back.nextSampleNumber, 3);
   });
 
   test('M4 voice: hundreds, halves, quarters; two separate numbers are not joined', () {

@@ -45,6 +45,12 @@ class HttpFakeHub {
   /// Work order lookups in order, e.g. `id=wo-1` or `wo_number=WO-88`.
   final woLookups = <String>[];
 
+  /// 1.0.0+13: WO numbers written onto records, e.g. `wo-d=WO3-26-09999`.
+  final woWrites = <String>[];
+
+  /// The order= part of each work_orders lookup, e.g. created_at.asc,id.asc.
+  final woOrders = <String>[];
+
   bool get _dead => expired || (expireAfterTestWrites != null && testWrites >= expireAfterTestWrites!);
 
   static const url = 'https://hub.test';
@@ -119,6 +125,18 @@ class HttpFakeHub {
             {'id': userId, 'company_id': 'co-1'},
           ]);
         case 'work_orders':
+          if (r.method == 'PATCH') {
+            // 1.0.0+13: the typed WO written onto a Pending record.
+            final id = (q['id'] ?? '').replaceFirst('eq.', '');
+            final b = Map<String, dynamic>.from(jsonDecode(r.body) as Map);
+            woWrites.add('$id=${b['wo_number']}');
+            final list = workOrders;
+            if (list == null) return _json([]);
+            final i = list.indexWhere((w) => w['id'] == id);
+            if (i < 0) return _json([]);
+            list[i] = {...list[i], ...b};
+            return _json([list[i]]);
+          }
           final all = workOrders;
           if (all == null) {
             return _json([
@@ -126,11 +144,19 @@ class HttpFakeHub {
             ]);
           }
           final id = q['id']?.replaceFirst('eq.', '');
-          final no = q['wo_number']?.replaceFirst('eq.', '');
-          woLookups.add(id != null ? 'id=$id' : 'wo_number=$no');
+          if (q['order'] != null) woOrders.add(q['order']!);
+          final raw = q['wo_number'] ?? '';
+          final isLike = raw.startsWith('ilike.');
+          final no = raw.isEmpty ? null : raw.replaceFirst('eq.', '').replaceFirst('ilike.', '');
+          woLookups.add(id != null ? 'id=$id' : (isLike ? 'wo_number~$no' : 'wo_number=$no'));
+          // ilike: case-insensitive, % is any text (as PostgREST does).
+          final pat = isLike ? RegExp.escape(no!).replaceAll('%', '.*') : '';
+          final like = isLike ? RegExp('^$pat\$', caseSensitive: false) : null;
           return _json([
             for (final w in all)
-              if ((id != null && w['id'] == id) || (id == null && no != null && w['wo_number'] == no)) w,
+              if ((id != null && w['id'] == id) ||
+                  (id == null && no != null && (like != null ? like.hasMatch((w['wo_number'] ?? '').toString()) : w['wo_number'] == no)))
+                w,
           ]);
         case 'uploads':
           if (r.method == 'DELETE') {

@@ -102,7 +102,7 @@ void main() {
       expect(f.hub.inserts, inserts);
     });
 
-    test('Recently Deleted survives a restart; the number is never reused', () async {
+    test('Recently Deleted survives a restart; 1.0.0+13: an unsent deleted sample\'s number is open', () async {
       final f = await fresh();
       final s1 = await f.store.addSample(f.day);
       final s2 = await f.store.addSample(f.day);
@@ -116,7 +116,7 @@ void main() {
       expect(d2.deletedSamples.single.deletedAt, isNotNull);
       expect(d2.samples.single.id, s1.id);
       final s3 = await store2.addSample(d2);
-      expect(s3.number, 3);
+      expect(s3.number, 2);
     });
 
     test('a queued send is held while deleted and re-queued on restore', () async {

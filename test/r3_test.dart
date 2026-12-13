@@ -43,13 +43,13 @@ void main() {
     });
   }
 
-  test('a real WO change on a "W01-" day still drops the link and stores the new WO', () async {
+  test('1.0.0+13: a real WO change on a "W01-" day keeps the link and stores the new WO', () async {
     final (store, _, d) = await day();
     d
       ..workOrderId = 'wo-a'
       ..woNumber = 'W01-26-31540';
     await store.editDay(d, date: d.date, woNumber: 'WO1-26-31541');
-    expect(d.workOrderId, isNull);
+    expect(d.workOrderId, 'wo-a');
     expect(d.woNumber, 'WO1-26-31541');
   });
 

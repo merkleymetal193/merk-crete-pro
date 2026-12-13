@@ -31,17 +31,27 @@ void main() {
   }
 
   group('gateway: linked record vs typed WO (probe D)', () {
-    test('typed real WO that is its own Master record: the target is that record', () async {
-      final (g, hub) = await gateway([_dispatch, _row9999]);
+// 1.0.0+13 (Chris approved): a linked day keeps its link and sends to that record.
+    test('typed real WO, linked record Pending: sent to the linked record, typed WO written onto it', () async {
+      final (g, hub) = await gateway([_dispatch]);
       final t = await g.resolve(workOrderId: 'wo-d', woNumber: 'WO3-26-09999');
-      expect(t.workOrderId, 'wo-x');
-      expect(t.projectId, 'pr-x');
-      expect(hub.woLookups, ['id=wo-d', 'wo_number=WO3-26-09999', 'wo_number=W03-26-09999'], reason: 'r5: the zero form is checked too');
+      expect(t.workOrderId, 'wo-d');
+      expect(t.projectId, 'pr-prado');
+      expect(hub.woLookups, ['id=wo-d', 'wo_number~%3-26-09999%'], reason: '1.0.0+13 review: checks no other record has the WO');
+      expect(hub.woWrites, ['wo-d=WO3-26-09999']);
+      expect(hub.workOrders!.first['wo_number'], 'WO3-26-09999');
     });
 
-    test('typed real WO not in Master: held as Needs a Master work order', () async {
-      final (g, _) = await gateway([_dispatch]);
-      await expectLater(g.resolve(workOrderId: 'wo-d', woNumber: 'WO3-26-09999'), throwsA(isA<SendError>().having((e) => e.reason, 'reason', SendFail.noWorkOrder)));
+    test('typed real WO not in Master, linked record Pending: still the linked record', () async {
+      final (g, hub) = await gateway([_dispatch]);
+      expect((await g.resolve(workOrderId: 'wo-d', woNumber: 'WO3-26-09999')).workOrderId, 'wo-d');
+      expect(hub.woWrites, ['wo-d=WO3-26-09999']);
+    });
+
+    test('linked record already has a different real WO: stopped (Needs a Master work order), nothing written', () async {
+      final (g, hub) = await gateway([_row3715, _row9999]);
+      await expectLater(g.resolve(workOrderId: 'wo-3715', woNumber: 'WO3-26-09999'), throwsA(isA<SendError>().having((e) => e.reason, 'reason', SendFail.noWorkOrder)));
+      expect(hub.woWrites, isEmpty);
     });
 
     test('typed WO the same as the linked record (any case): link kept, one lookup', () async {
@@ -78,21 +88,23 @@ void main() {
       return (store, p, d, hub);
     }
 
-    test('typed real WO that exists: the notes row goes to wo-x', () async {
-      final (store, _, d, hub) = await day([_dispatch, _row9999]);
+    test('typed real WO (also its own record): the link is kept and the notes row goes to the linked wo-d', () async {
+      final (store, _, d, hub) = await day([_dispatch]);
+      expect(d.workOrderId, 'wo-d', reason: '1.0.0+13: editDay keeps the link');
       final r = await store.sendDay(d);
       expect(r.error, isNull);
       final row = hub.tests.firstWhere((x) => x['record_type'] == 'field_day_notes');
-      expect(row['work_order_id'], 'wo-x');
+      expect(row['work_order_id'], 'wo-d');
       expect(d.woNumber, 'WO3-26-09999');
+      expect(hub.woWrites, ['wo-d=WO3-26-09999']);
     });
 
-    test('typed real WO not in Master: nothing is written and the day shows Needs a Master work order', () async {
+    test('typed real WO not in Master: sent to the linked wo-d and the WO is written onto it', () async {
       final (store, _, d, hub) = await day([_dispatch]);
       final r = await store.sendDay(d);
-      expect(r.error?.reason, SendFail.noWorkOrder);
-      expect(hub.tests, isEmpty);
-      expect(store.needsWorkOrder('daynotes', d.id), isTrue);
+      expect(r.error, isNull);
+      expect(hub.tests.single['work_order_id'], 'wo-d');
+      expect(store.needsWorkOrder('daynotes', d.id), isFalse);
     });
   });
 }

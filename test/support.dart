@@ -10,6 +10,9 @@ import 'package:merk_field/voice/voice_engine.dart';
 /// company/app/record_type/inspector/test_key).
 class FakeHub implements HubGateway {
   bool online = true;
+
+  /// 1.0.0+13: Master records by id and their WO number (only the ones a test sets).
+  final woRecords = <String, String>{};
   bool loggedIn = true;
   final rows = <String, HubRecord>{};
   final writes = <HubRecord>[];
@@ -24,6 +27,13 @@ class FakeHub implements HubGateway {
     if (!loggedIn) throw const SendError(SendFail.signIn);
     if (!online) throw const SocketException('Failed host lookup: hub');
     if (requireWorkOrder && woNumber.isEmpty && workOrderId == null) throw const SendError(SendFail.noWorkOrder);
+    // 1.0.0+13: a linked record with a different real WO stops the send; a
+    // Pending one takes the typed WO.
+    final rec = workOrderId == null ? null : woRecords[workOrderId];
+    if (rec != null && isValidWo(woNumber)) {
+      if (isValidWo(rec) && normalizeWo(rec) != normalizeWo(woNumber)) throw const SendError(SendFail.noWorkOrder);
+      if (!isValidWo(rec)) woRecords[workOrderId!] = normalizeWo(woNumber);
+    }
     return const HubTarget(companyId: 'co', userId: 'me', projectId: 'proj-1', workOrderId: 'wo-1');
   }
 

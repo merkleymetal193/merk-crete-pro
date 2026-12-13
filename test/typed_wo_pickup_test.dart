@@ -28,7 +28,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'support.dart';
 
-const _out = '/workspace/screenshots-merk-fixes-dec6/crete-pro';
+/// Review pictures are written only when MERK_SHOTS_OUT is set.
+final String _out = Platform.environment['MERK_SHOTS_OUT'] ?? '';
 
 class _Hub extends FakeHub {
   final calls = <(String?, String)>[];
@@ -394,6 +395,7 @@ void main() {
     });
 
     Future<void> shot(String name) async {
+      if (_out.isEmpty) return;
       await tester.pump(const Duration(milliseconds: 400));
       await tester.runAsync(() async {
         final boundary = tester.renderObject(find.byKey(const ValueKey('shot'))) as RenderRepaintBoundary;

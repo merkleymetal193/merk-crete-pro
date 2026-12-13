@@ -12,7 +12,7 @@ import 'models.dart';
 import 'pickup/hooks.dart';
 import 'pickup/models.dart' as pk;
 import 'pickup/report.dart' as pkr;
-import 'pickup/share_out.dart' show renderMapCard;
+import 'pickup/share_out.dart' show combinedPickupMap, renderMapCard;
 import 'report.dart';
 import 'test_info.dart';
 import 'voice/voice_engine.dart';
@@ -306,11 +306,47 @@ class FieldStore extends ChangeNotifier {
         await changed();
       });
 
+  /// 1.0.0+13: this sample is on a pickup (any pickup, sent or not): its
+  /// number is already written there, so it is never renumbered.
+  bool _onAnyPickup(String sampleId) {
+    for (final p in pickupHooks.store?.pickups ?? const <pk.Pickup>[]) {
+      if (p.samples.any((x) => x.testId == sampleId)) return true;
+    }
+    for (final p in pickupJobs.values) {
+      if (p.$1.samples.any((x) => x.testId == sampleId)) return true;
+    }
+    return false;
+  }
+
+  /// 1.0.0+13: the hub delete went through: its number is free again.
+  void _releaseNumber(String sampleId) {
+    for (final pr in projects) {
+      for (final day in pr.days) {
+        day.reservedNumbers.remove(sampleId);
+      }
+    }
+  }
+
   /// Recently Deleted → Restore.
   Future<void> restoreSample(FieldDay d, FieldSample s) => _serial(() async {
         d.deletedSamples.remove(s);
         s.deletedAt = null;
+        // 1.0.0+13: a newer sample took this number meanwhile. An unsent one
+        // moves to the next open number; one already sent keeps its number and
+        // the restored sample takes the next open number instead.
+        final holders = d.samples.where((x) => !identical(x, s) && x.number == s.number).toList();
         if (!d.samples.contains(s)) d.samples.add(s);
+        if (holders.isNotEmpty) {
+          final h = holders.first;
+          // A sample that reached the hub, or is on ANY pickup (sent or not),
+          // keeps its number: the restored sample takes the next open one.
+          final hKeeps = h.sentAt != null || h.hubTouched || _onAnyPickup(h.id);
+          final mover = hKeeps ? s : h;
+          mover.number = d.lowestOpenNumber(skip: mover);
+          if (mover.number > d.lastSampleNumber) d.lastSampleNumber = mover.number;
+          // Already in Master under the old number: send again (same rows).
+          if (mover.sentHash != null || mover.hubTouched) _queue('sample', mover.id, 'renumbered');
+        }
         d.samples.sort((a, b) => a.number.compareTo(b.number));
         if (s.queuedAtDelete) _queue('sample', s.id, 'restored');
         s.queuedAtDelete = false;
@@ -331,6 +367,7 @@ class FieldStore extends ChangeNotifier {
           return const SendOutcome();
         }
         if (!hub.signedIn) {
+          d.reservedNumbers[s.id] = s.number;
           _queue('delete', s.id, 'signIn');
           await changed();
           return const SendOutcome(queued: 1, error: SendError(SendFail.signIn));
@@ -342,6 +379,7 @@ class FieldStore extends ChangeNotifier {
           return const SendOutcome(sent: 1);
         } catch (e) {
           final err = classifyError(e);
+          d.reservedNumbers[s.id] = s.number;
           _queue('delete', s.id, err.reason.name);
           await changed();
           return SendOutcome(queued: 1, error: err);
@@ -352,8 +390,8 @@ class FieldStore extends ChangeNotifier {
 
   /// Edit a day's date and work order (Day screen). Anything already in
   /// Master is sent again (same rows, never a second copy) so Master gets the
-  /// fixed date / WO. A date-only edit keeps the day's Master work order; a
-  /// new WO drops it (Dec 10 r2) so sends go to the WO shown.
+  /// fixed date / WO. The day's Master work order link is always kept
+  /// (1.0.0+13).
   Future<void> editDay(FieldDay d, {required DateTime date, required String woNumber}) => _serial(() async {
         final newDate = DateTime(date.year, date.month, date.day);
         final wo = normalizeWo(woNumber);
@@ -363,18 +401,36 @@ class FieldStore extends ChangeNotifier {
         final woChanged = wo != normalizeWo(d.woNumber);
         if (!dateChanged && !woChanged) return;
         d.date = newDate;
-        // A new WO drops the old Master link, so sends go to the WO shown.
-        // Auto-fill or Pick from Master can link it again. A Pending day
-        // (blank or not-yet-real WO) keeps its link when the real WO is typed.
         // The stored number is rewritten only when the WO really changed.
-        if (woChanged) {
-          if (isValidWo(d.woNumber)) d.workOrderId = null;
-          d.woNumber = wo;
-        }
+        // 1.0.0+13: the Master link is kept when a real WO is typed; the
+        // send goes to the linked record and the WO is written onto it.
+        if (woChanged) d.woNumber = wo;
         for (final s in d.samples) {
           if (s.sentHash != null || s.hubTouched) _queue('sample', s.id, 'edited');
         }
         if (d.notesSentHash != null) _queue('daynotes', d.id, 'edited');
+        await changed();
+      });
+
+  /// 1.0.0+13: the day's project has no number yet (Waiting on project).
+  bool dayWaitingOnProject(FieldDay d) {
+    final p = projectOfDay(d);
+    return p != null && waitingOnProject(p, d);
+  }
+
+  /// 1.0.0+13: the project number of a Waiting-on-project day, typed in the
+  /// day's Project box or taken from Pick from Master (then the day is also
+  /// linked to that work order). Queued sends go on the next retry.
+  Future<void> enterProjectNumber(FieldProject p, FieldDay d, {required String number, String? hubProjectId, String? workOrderId, String woNumber = '', String contractor = ''}) => _serial(() async {
+        final n = number.trim();
+        if (n.isEmpty) return;
+        p.number = n;
+        if ((p.hubProjectId ?? '').isEmpty) p.hubProjectId = hubProjectId;
+        if (workOrderId != null && workOrderId.isNotEmpty && (d.workOrderId ?? '').isEmpty) {
+          d.workOrderId = workOrderId;
+          if (!isValidWo(d.woNumber) && isValidWo(woNumber)) d.woNumber = normalizeWo(woNumber);
+          if (d.contractor.isEmpty) d.contractor = contractor;
+        }
         await changed();
       });
 
@@ -657,6 +713,13 @@ class FieldStore extends ChangeNotifier {
         final loc = findSample(s.id);
         if (loc == null) return const SendOutcome(error: SendError(SendFail.refused, 'missing'));
         if (!s.hasAnyData) return const SendOutcome(skipped: 1, error: SendError(SendFail.refused, 'blank'));
+        if (waitingOnProject(loc.project, loc.day)) {
+          // 1.0.0+13: saved and queued until the project number is in.
+          _queue('sample', s.id, waitingOnProjectDetail);
+          if (dayNotesNeedSend(loc.day)) _queue('daynotes', loc.day.id, waitingOnProjectDetail);
+          await changed();
+          return const SendOutcome(queued: 1, error: SendError(SendFail.noWorkOrder, waitingOnProjectDetail));
+        }
         _sending = true;
         notifyListeners();
         try {
@@ -691,6 +754,21 @@ class FieldStore extends ChangeNotifier {
   Future<SendOutcome> sendDay(FieldDay d) => _serial(() async {
         final p = projectOfDay(d);
         if (p == null) return const SendOutcome(error: SendError(SendFail.refused, 'missing'));
+        if (waitingOnProject(p, d)) {
+          // 1.0.0+13: everything waits in the queue until the project number is in.
+          var q = 0, skip = 0;
+          for (final s in d.samples) {
+            if (s.isSentAndCurrent || !s.hasAnyData) {
+              skip++;
+              continue;
+            }
+            _queue('sample', s.id, waitingOnProjectDetail);
+            q++;
+          }
+          if (dayNotesNeedSend(d)) _queue('daynotes', d.id, waitingOnProjectDetail);
+          await changed();
+          return SendOutcome(skipped: skip, queued: q, error: const SendError(SendFail.noWorkOrder, waitingOnProjectDetail));
+        }
         _sending = true;
         notifyListeners();
         var sent = 0, skipped = 0, queued = 0, failed = 0;
@@ -755,6 +833,8 @@ class FieldStore extends ChangeNotifier {
         final at = now ?? DateTime.now();
         for (final o in [...outbox]) {
           if (!o.dueAt(at)) continue;
+          // 1.0.0+13: a Waiting-on-project day's items stay queued.
+          if (_heldForProject(o)) continue;
           try {
             if (o.kind == 'sample') {
               final loc = findSample(o.id);
@@ -773,6 +853,7 @@ class FieldStore extends ChangeNotifier {
               await _sendDayNotesNow(loc.project, loc.day);
             } else if (o.kind == 'delete') {
               await _deleteSampleFromHub(o.id);
+              _releaseNumber(o.id);
             } else if (o.kind == 'notesdelete') {
               await hub.deleteRows(['daynotes-${o.id}']);
             } else if (o.kind == 'pickupdelete') {
@@ -799,6 +880,19 @@ class FieldStore extends ChangeNotifier {
         await changed();
         return done;
       });
+
+  bool _heldForProject(OutboxItem o) {
+    FieldDay? d;
+    if (o.kind == 'sample') {
+      d = findSample(o.id)?.day;
+    } else if (o.kind == 'daynotes') {
+      d = findDay(o.id)?.day;
+    } else if (o.kind == 'pickup') {
+      final job = pickupJobs[o.id] ?? pickupLookup?.call(o.id);
+      if (job != null && job.$1.dayId.isNotEmpty) d = _dayById(job.$1.dayId);
+    }
+    return d != null && dayWaitingOnProject(d);
+  }
 
   // ---------- pickup ----------
 
@@ -993,7 +1087,8 @@ class FieldStore extends ChangeNotifier {
         out['photos'] = photos;
       }
       if (pickup.hasLocation) {
-        final map = await renderMapCard(lat: pickup.lat!, lon: pickup.lon!);
+        // 1.0.0+13: the combined pin map + route picture; drawn card as fallback.
+        final map = await combinedPickupMap(pickup) ?? await renderMapCard(lat: pickup.lat!, lon: pickup.lon!);
         out['map_image'] = await hub.uploadFile(
           target,
           'crete-pro-pickup-${pickup.id}$part-map.png',
@@ -1052,6 +1147,13 @@ class FieldStore extends ChangeNotifier {
         if (emailed) {
           confirmPickup(pickup, DateTime.now());
           sentPickups.add(pickup.id);
+        }
+        final pday = pickup.dayId.isEmpty ? null : _dayById(pickup.dayId);
+        if (pday != null && dayWaitingOnProject(pday)) {
+          // 1.0.0+13: queued until the day's project number is in.
+          _queue('pickup', pickup.id, waitingOnProjectDetail);
+          await changed();
+          return const SendOutcome(queued: 1, error: SendError(SendFail.noWorkOrder, waitingOnProjectDetail));
         }
         if (!hub.signedIn) {
           _queue('pickup', pickup.id, 'signIn');
