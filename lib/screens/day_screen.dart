@@ -210,7 +210,12 @@ class _DayScreenState extends State<DayScreen> {
           }),
           if (pickupHooks.store != null) BigButton('Pickup Request', key: const ValueKey('day-pickup'), style: BtnStyle.mint, onPressed: _pickup),
           BigButton('Send to Master', key: const ValueKey('day-send'), style: BtnStyle.slate, busy: store.sending, onPressed: _sendDay),
-          if (_banner != null) Banner2(_banner!),
+          // r3: a refused hub delete holds the day's sends; said on the same banner.
+          if (_banner != null || store.dayDeleteRefused(day))
+            Banner2([
+              if (_banner != null && _banner != heldForDeleteMessage) _banner!,
+              if (store.dayDeleteRefused(day)) heldForDeleteMessage,
+            ].join(' ')),
           Align(
             alignment: Alignment.centerLeft,
             child: TextButton(

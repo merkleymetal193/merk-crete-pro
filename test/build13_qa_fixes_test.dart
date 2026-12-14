@@ -228,11 +228,11 @@ void main() {
       expect(c3.number, 4);
     });
 
-    test('not on any pickup and not sent: the newer sample still moves (unchanged)', () async {
+    test('not on any pickup and not sent: 1.0.0+14 nothing else moves; the restored one takes the lowest open number', () async {
       final (store, d, c3, n) = await setup();
       await store.restoreSample(d, c3);
-      expect(c3.number, 3);
-      expect(n.number, 4);
+      expect(c3.number, 4);
+      expect(n.number, 3);
     });
   });
 
@@ -255,12 +255,13 @@ void main() {
       final out = await store.deleteSample(d, s2);
       expect(out.queued, 1);
       expect(store.outbox.any((o) => o.kind == 'delete' && o.id == s2.id), isTrue);
-      expect((await store.addSample(d)).number, 3, reason: 'C02 is still in the hub: not reused');
+      // 1.0.0+14: the gap is closed at once (max + 1); the hub delete still waits in the queue.
+      expect((await store.addSample(d)).number, 2);
       hub.online = true;
       expect(await store.retryOutbox(), greaterThanOrEqualTo(1));
       expect(store.outbox.where((o) => o.kind == 'delete'), isEmpty);
-      expect(d.reservedNumbers, isEmpty);
-      expect((await store.addSample(d)).number, 2, reason: 'the hub delete went through: C02 is free');
+      // r3: the day was held until the delete went through, then freed.
+      expect(store.dayHeldForDelete(d), isFalse);
     });
 
     test('the reservation survives a save and reload', () async {
@@ -268,14 +269,16 @@ void main() {
       hub.online = false;
       await store.deleteSample(d, s2);
       final back = FieldDay.fromJson(jsonDecode(jsonEncode(d.toJson())) as Map<String, dynamic>);
-      expect(back.reservedNumbers, {s2.id: 2});
-      expect(back.nextSampleNumber, 3);
+      // 1.0.0+14: no number is held any more (r3: the day's sends are held
+      // instead, see build14_test); the queued hub delete survives in the outbox.
+      expect(back.nextSampleNumber, 2);
+      expect(store.outbox.any((o) => o.kind == 'delete' && o.id == s2.id), isTrue);
     });
 
     test('delete online: the number is free at once (unchanged)', () async {
       final (store, _, d, s2) = await setup();
       expect((await store.deleteSample(d, s2)).sent, 1);
-      expect(d.reservedNumbers, isEmpty);
+      expect(store.dayHeldForDelete(d), isFalse);
       expect((await store.addSample(d)).number, 2);
     });
   });

@@ -8,11 +8,21 @@ String _googleMapsUrl(double lat, double lon) {
   return 'https://www.google.com/maps/search/?api=1&query=${Uri.encodeQueryComponent('$lat,$lon')}';
 }
 
+/// 1.0.0+14 r4: a line's label is its field sample ID's number (WO-C03 ->
+/// 3), so the lab email matches the field IDs; position when it has none.
+int _sampleNo(Pickup pickup, int i) {
+  if (i < pickup.samples.length) {
+    final m = RegExp(r'C(\d+)$').firstMatch(pickup.samples[i].setId.trim());
+    if (m != null) return int.parse(m.group(1)!);
+  }
+  return i + 1;
+}
+
 /// Builds the specimen pickup request text.
 String buildReport({required Pickup pickup, required Project project}) {
   final buf = StringBuffer();
   buf.writeln('SPECIMEN PICKUP REQUEST');
-  buf.writeln('Sample 1');
+  buf.writeln('Sample ${_sampleNo(pickup, 0)}');
   buf.writeln('Job site: ${pickup.jobSite}');
   buf.writeln(
     'Project number: ${project.number.isNotEmpty ? project.number : ''}',
@@ -24,7 +34,7 @@ String buildReport({required Pickup pickup, required Project project}) {
   for (var i = 0; i < pickup.samples.length; i++) {
     final s = pickup.samples[i];
     if (i > 0) {
-      buf.writeln('Sample ${i + 1}');
+      buf.writeln('Sample ${_sampleNo(pickup, i)}');
       buf.writeln('');
     }
     buf.writeln('INFORMATION');

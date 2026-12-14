@@ -25,6 +25,10 @@ const waitingOnProjectMessage = 'Waiting on project. Saved, will send once the p
 /// 1.0.0+13: detail of a send held because the typed WO is already on a
 /// different Master record (it is not written onto the linked Pending one).
 const woOnOtherRecordDetail = 'woOnOtherRecord';
+
+/// 1.0.0+14 r3: a send that waits behind a hub delete for the same day.
+const heldForDeleteDetail = 'heldForDelete';
+const heldForDeleteMessage = 'Hub delete failed, sends are held.';
 const woOnOtherRecordMessage = 'That WO is already on another Master record. Check the WO number.';
 
 class SendError implements Exception {
@@ -34,6 +38,8 @@ class SendError implements Exception {
 
   String get message => detail == woOnOtherRecordDetail
       ? woOnOtherRecordMessage
+      : detail == heldForDeleteDetail && reason == SendFail.refused
+      ? heldForDeleteMessage
       : switch (reason) {
         SendFail.offline => 'Saved, will send when signal returns.',
         SendFail.signIn => 'Sign in to Master in Settings first.',

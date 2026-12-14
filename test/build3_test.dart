@@ -77,19 +77,20 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   group('L6 Recently Deleted (samples)', () {
-    test('move keeps the hub rows; restore brings it back unchanged; nothing resent', () async {
+    test('move removes the hub rows (1.0.0+14); restore sends it again to the same rows', () async {
       final f = await fresh();
       final s = await f.store.addSample(f.day);
       s.truck = '31';
       await f.store.sendSample(s);
-      final inserts = f.hub.inserts;
       await f.store.moveSampleToRecentlyDeleted(f.day, s);
       expect(f.day.samples, isEmpty);
       expect(f.day.deletedSamples.single, same(s));
       expect(s.deletedAt, isNotNull);
-      expect(f.hub.count('concrete_sample'), 1, reason: 'soft delete keeps Master row');
-      expect(f.hub.count('concrete_sample_review'), 1);
-      expect(f.hub.deletes, isEmpty);
+      // 1.0.0+14: the hub never shows two rows with one number, so the rows go.
+      expect(f.hub.count('concrete_sample'), 0, reason: 'Master row removed');
+      expect(f.hub.count('concrete_sample_review'), 0);
+      expect(f.hub.deletes, containsAll([s.id, 'review-${s.id}']));
+      final inserts = f.hub.inserts;
       // a day send skips it
       await f.store.sendDay(f.day);
       expect(f.hub.inserts, inserts);
@@ -97,9 +98,11 @@ void main() {
       expect(f.day.samples.single, same(s));
       expect(f.day.deletedSamples, isEmpty);
       expect(s.deletedAt, isNull);
+      expect(f.store.outbox.any((o) => o.kind == 'sample' && o.id == s.id), isTrue, reason: 'restore sends it again');
+      await f.store.retryOutbox();
+      expect(f.hub.count('concrete_sample'), 1);
+      expect(f.hub.count('concrete_sample_review'), 1);
       expect(s.isSentAndCurrent, isTrue, reason: 'deletedAt is not content');
-      await f.store.sendDay(f.day);
-      expect(f.hub.inserts, inserts);
     });
 
     test('Recently Deleted survives a restart; 1.0.0+13: an unsent deleted sample\'s number is open', () async {

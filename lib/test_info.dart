@@ -164,7 +164,7 @@ String autoInfo(FieldSample s, String key, {required FieldDay day, String measur
         final t = tk('mix_id').isNotEmpty ? tk('mix_id') : tk('mix_design_number');
         return t;
       }
-      return [id, name].where((x) => x.isNotEmpty).join(' · ');
+      return [id, if (name.toLowerCase() != id.toLowerCase()) name].where((x) => x.isNotEmpty).join(' · ');
     case 'date_batched':
       return s.batchedAt == null ? '' : mdy(s.batchedAt!);
     case 'time_batched':

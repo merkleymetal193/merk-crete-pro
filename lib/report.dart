@@ -1,4 +1,5 @@
 import 'models.dart';
+import 'send_wo.dart';
 import 'test_info.dart';
 
 /// Label for a mix field key (Master Mix form and the hub record).
@@ -101,11 +102,12 @@ Map<String, dynamic> sampleHubDetails({
   Map<String, String> photoPaths = const {},
 }) {
   final info = testInfoValues(s, day, measureCode: measure?.code ?? '');
+  info['field_sample_id'] = sendFieldSampleId(day, s, measureCode: measure?.code ?? '');
   return {
     'schema': 'merk_crete_pro_concrete_sample_v1',
     'source_app': 'MERK Crete Pro',
     'project': {'name': project.name, 'number': project.number},
-    'work_order_number': sampleWo(day, s),
+    'work_order_number': sendWo(day, s),
     'work_date': isoDay(day.date),
     'sample': {
       'id': s.id,
@@ -167,10 +169,11 @@ Map<String, dynamic> sampleReviewDetails({
   Map<String, String> photoPaths = const {},
 }) {
   final info = testInfoValues(s, day, measureCode: measure?.code ?? '');
+  info['field_sample_id'] = sendFieldSampleId(day, s, measureCode: measure?.code ?? '');
   return {
     'schema': 'merk_crete_pro_concrete_sample_review_v1',
     'project': {'name': project.name, 'number': project.number},
-    'work_order_number': sampleWo(day, s),
+    'work_order_number': sendWo(day, s),
     'work_date': isoDay(day.date),
     'sample': s.name,
     'field_sample_id': info['field_sample_id'],
@@ -179,7 +182,7 @@ Map<String, dynamic> sampleReviewDetails({
     'placement': s.placement,
     // Vital only: the mix as printed (Mix ID · official name), never the
     // inspector's nickname. No photo paths.
-    'mix': [s.mix['mix_id'] ?? '', s.mix['official_name'] ?? ''].where((x) => x.trim().isNotEmpty).join(' · '),
+    'mix': [s.mix['mix_id'] ?? '', if ((s.mix['official_name'] ?? '').trim().toLowerCase() != (s.mix['mix_id'] ?? '').trim().toLowerCase()) s.mix['official_name'] ?? ''].where((x) => x.trim().isNotEmpty).join(' · '),
     'times': {for (final t in TruckTime.values) t.label: s.times[t] == null ? '' : hm(s.times[t]!)},
     'ambient_temp_f': s.results[ResultField.ambient],
     'concrete_temp_f': s.results[ResultField.concrete],

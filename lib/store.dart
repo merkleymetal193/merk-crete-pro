@@ -14,6 +14,7 @@ import 'pickup/models.dart' as pk;
 import 'pickup/report.dart' as pkr;
 import 'pickup/share_out.dart' show combinedPickupMap, renderMapCard;
 import 'report.dart';
+import 'send_wo.dart';
 import 'test_info.dart';
 import 'voice/voice_engine.dart';
 
@@ -113,6 +114,16 @@ class FieldStore extends ChangeNotifier {
         sentPickups = {for (final x in (j['sentPickups'] as List? ?? const [])) '$x'};
         final pkeys = j['pickupKeys'];
         if (pkeys is Map) pickupKeys = {for (final e in pkeys.entries) '${e.key}': [for (final k in (e.value as List)) '$k']};
+        final plinks = j['pickupLinks'];
+        if (plinks is Map) pickupLinks = {for (final e in plinks.entries) '${e.key}': '${e.value}'};
+        final ddays = j['deleteDays'];
+        if (ddays is Map) deleteDays = {for (final e in ddays.entries) '${e.key}': '${e.value}'};
+        final pgone = j['pickupRemoved'];
+        if (pgone is Map) {
+          pickupRemoved = {
+            for (final e in pgone.entries) '${e.key}': [for (final x in (e.value as List)) Map<String, dynamic>.from(x as Map)],
+          };
+        }
         final pr = j['pickupRoutes'];
         if (pr is Map) {
           pickupRoutes = {
@@ -150,6 +161,9 @@ class FieldStore extends ChangeNotifier {
         'pickupRoutes': pickupRoutesJson(),
         'sentPickups': sentPickups.toList(),
         'pickupKeys': pickupKeys,
+        if (pickupLinks.isNotEmpty) 'pickupLinks': pickupLinks,
+        if (deleteDays.isNotEmpty) 'deleteDays': deleteDays,
+        if (pickupRemoved.isNotEmpty) 'pickupRemoved': pickupRemoved,
       }),
     );
   }
@@ -292,98 +306,329 @@ class FieldStore extends ChangeNotifier {
   /// its two hub rows. Offline or signed out, the hub delete waits in the
   /// queue; deleting rows that are already gone is not an error.
   /// Delete Sample, first choice: move it to the day's Recently Deleted.
-  /// The phone keeps it and its hub rows (Master and Review) stay; Restore
-  /// puts it back. A queued send is held and re-queued on Restore.
+  /// The phone keeps it. 1.0.0+14: if it reached the hub, its hub rows
+  /// (Master and Review) are removed through the offline-safe queue so the hub
+  /// never shows two rows with one number; Restore sends it again under its
+  /// new number. A queued send is held and re-queued on Restore.
   Future<void> moveSampleToRecentlyDeleted(FieldDay d, FieldSample s) => _serial(() async {
-        if (s.number > d.lastSampleNumber) d.lastSampleNumber = s.number;
-        s.queuedAtDelete = outbox.any((o) => o.kind == 'sample' && o.id == s.id);
+        final inHub = s.sentAt != null || s.hubTouched;
+        s.queuedAtDelete = inHub || outbox.any((o) => o.kind == 'sample' && o.id == s.id);
         outbox.removeWhere((o) => o.kind == 'sample' && o.id == s.id);
         d.samples.remove(s);
         s.deletedAt = DateTime.now();
         d.deletedSamples
           ..remove(s)
           ..insert(0, s);
+        if (inHub) {
+          // Its pictures go with the rows, so Restore uploads them again.
+          for (final ph in s.photos) {
+            ph.hubPath = '';
+            ph.hubHash = '';
+          }
+          await _removeFromHub(d, s.id);
+        }
+        // 1.0.0+14 r3: off its pickups first (Restore puts it back), then the
+        // day's live samples close up to 1..n.
+        await _dropFromPickups(s, keep: true);
+        await _compact(d);
+        // r4: the delete went through online: the day's resends go now, in
+        // number order (not on the 60 s timer).
+        await _retryDayNow(d);
         await changed();
       });
 
-  /// 1.0.0+13: this sample is on a pickup (any pickup, sent or not): its
-  /// number is already written there, so it is never renumbered.
-  bool _onAnyPickup(String sampleId) {
-    for (final p in pickupHooks.store?.pickups ?? const <pk.Pickup>[]) {
-      if (p.samples.any((x) => x.testId == sampleId)) return true;
+  /// 1.0.0+14: the hub rows + pictures of a sample now in Recently Deleted go
+  /// through the same offline-safe delete queue as Delete permanently.
+  /// r3: returns the error when the delete is queued (null = done). While it
+  /// waits, every send from [d] is held (see [dayHeldForDelete]).
+  Future<SendError?> _removeFromHub(FieldDay d, String id) async {
+    if (!hub.signedIn) {
+      _queueDelete(d, id, 'signIn');
+      return const SendError(SendFail.signIn);
     }
-    for (final p in pickupJobs.values) {
-      if (p.$1.samples.any((x) => x.testId == sampleId)) return true;
+    try {
+      await _deleteSampleFromHub(id);
+      _unqueue('delete', id);
+      deleteDays.remove(id);
+      return null;
+    } catch (e) {
+      final err = classifyError(e);
+      _queueDelete(d, id, err.reason.name);
+      return err;
     }
-    return false;
   }
 
-  /// 1.0.0+13: the hub delete went through: its number is free again.
-  void _releaseNumber(String sampleId) {
-    for (final pr in projects) {
-      for (final day in pr.days) {
-        day.reservedNumbers.remove(sampleId);
+  /// r3: day of each sample whose hub delete is queued (sample id -> day id),
+  /// saved, so the day's sends stay held after a restart.
+  Map<String, String> deleteDays = {};
+
+  void _queueDelete(FieldDay d, String id, String err) {
+    deleteDays[id] = d.id;
+    _queue('delete', id, err);
+  }
+
+  /// r3: a hub delete for this day is still queued (offline, signed out or
+  /// refused): nothing from the day is sent until it goes through, so the hub
+  /// never has two rows with one field sample ID.
+  bool dayHeldForDelete(FieldDay d) => outbox.any((o) => o.kind == 'delete' && deleteDays[o.id] == d.id);
+
+  /// r3: that hub delete was refused (e.g. 403): shown on the day's banner.
+  bool dayDeleteRefused(FieldDay d) => outbox.any((o) => o.kind == 'delete' && deleteDays[o.id] == d.id && o.lastError == SendFail.refused.name);
+
+  /// r3: what a send from a held day says.
+  SendError _heldError(FieldDay d) {
+    if (dayDeleteRefused(d)) return const SendError(SendFail.refused, heldForDeleteDetail);
+    final o = outbox.firstWhere((o) => o.kind == 'delete' && deleteDays[o.id] == d.id);
+    return o.lastError == SendFail.signIn.name ? const SendError(SendFail.signIn) : const SendError(SendFail.offline, heldForDeleteDetail);
+  }
+
+  /// r3: pickup lines a deleted sample was on (sample id -> {pickup, line}),
+  /// saved, so Restore puts it back on the same pickup.
+  Map<String, List<Map<String, dynamic>>> pickupRemoved = {};
+
+  /// r3: takes a deleted sample off every pickup it is on; a pickup already
+  /// sent goes again (same row) without it. [keep]: remember the lines for Restore.
+  Future<void> _dropFromPickups(FieldSample s, {required bool keep}) async {
+    final gone = <Map<String, dynamic>>[];
+    for (final pu in _pickupsOf((p) => p.samples.any((ps) => ps.testId == s.id))) {
+      for (final ps in pu.samples.where((ps) => ps.testId == s.id)) {
+        gone.add({'pickup': pu.id, 'line': ps.toJson()});
+      }
+      pu.samples.removeWhere((ps) => ps.testId == s.id);
+      await _pickupChanged(pu, 'sampleremoved');
+    }
+    if (keep && gone.isNotEmpty) {
+      pickupRemoved[s.id] = [...?pickupRemoved[s.id], ...gone];
+    } else if (!keep) {
+      pickupRemoved.remove(s.id);
+    }
+  }
+
+  /// r3: Restore puts the sample back on the pickups it was on.
+  Future<void> _backOnPickups(FieldDay d, FieldSample s) async {
+    final lines = pickupRemoved.remove(s.id) ?? const <Map<String, dynamic>>[];
+    for (final e in lines) {
+      for (final pu in _pickupsOf((p) => p.id == e['pickup'])) {
+        if (pu.samples.any((ps) => ps.testId == s.id)) continue;
+        pu.samples.add(pk.Sample.fromJson(Map<String, dynamic>.from(e['line'] as Map))..setId = effectiveInfo(s, 'field_sample_id', day: d));
+        await _pickupChanged(pu, 'restored');
       }
     }
   }
 
-  /// Recently Deleted → Restore.
+  /// r3: lines in sample-number order (so the email lines follow the field
+  /// IDs), saved, and sent again if the pickup was already sent.
+  Future<void> _pickupChanged(pk.Pickup pu, String why) async {
+    _sortPickup(pu);
+    if (pickupHooks.store?.pickups.contains(pu) ?? false) await pickupHooks.store!.updatePickup(pu);
+    if (sentPickups.contains(pu.id) || outbox.any((o) => o.kind == 'pickup' && o.id == pu.id)) {
+      _jobFor(pu);
+      _queue('pickup', pu.id, why);
+    }
+  }
+
+  /// r3: a pickup's lines by their sample's number; lines with no sample on
+  /// the phone keep their order after them.
+  void _sortPickup(pk.Pickup pu) {
+    int key(pk.Sample ps) {
+      if (ps.testId.isEmpty) return 1 << 30;
+      final loc = findSample(ps.testId);
+      if (loc == null) return 1 << 30;
+      return loc.day.samples.firstWhere((x) => x.id == ps.testId).number;
+    }
+    final idx = {for (var i = 0; i < pu.samples.length; i++) pu.samples[i]: i};
+    pu.samples.sort((a, b) {
+      final c = key(a).compareTo(key(b));
+      return c != 0 ? c : idx[a]!.compareTo(idx[b]!);
+    });
+  }
+
+  /// 1.0.0+14: after any delete on a day the live samples are 1..n in their
+  /// current order (old gaps closed too). One already in Master (or on a
+  /// pickup) is sent again to its same rows with the new number. The next New
+  /// Sample is the highest number + 1.
+  Future<void> _compact(FieldDay d) async {
+    final order = [...d.samples]..sort((a, b) => a.number.compareTo(b.number));
+    for (var i = 0; i < order.length; i++) {
+      final x = order[i];
+      if (x.number == i + 1) continue;
+      x.number = i + 1;
+      await _renumbered(d, x);
+    }
+    d.samples.sort((a, b) => a.number.compareTo(b.number));
+    d.lastSampleNumber = order.length;
+  }
+
+  /// 1.0.0+14: [x] got a new number. Its Master + Review rows are sent again
+  /// (same test keys) and any pickup it is on shows the new field sample ID;
+  /// a pickup already sent is sent again to its same row.
+  Future<void> _renumbered(FieldDay d, FieldSample x) async {
+    if (x.sentHash != null || x.sentAt != null || x.hubTouched) _queue('sample', x.id, 'renumbered');
+    final setId = effectiveInfo(x, 'field_sample_id', day: d);
+    for (final pu in _pickupsOf((p) => p.samples.any((ps) => ps.testId == x.id))) {
+      for (final ps in pu.samples) {
+        if (ps.testId == x.id) ps.setId = setId;
+      }
+      await _pickupChanged(pu, 'renumbered');
+    }
+  }
+
+  /// 1.0.0+14: pickups (saved or waiting to send) that match [test], each once.
+  List<pk.Pickup> _pickupsOf(bool Function(pk.Pickup) test) {
+    final out = <String, pk.Pickup>{};
+    for (final p in pickupHooks.store?.pickups ?? const <pk.Pickup>[]) {
+      if (!p.isDeleted && test(p)) out[p.id] = p;
+    }
+    for (final j in pickupJobs.values) {
+      if (!j.$1.isDeleted && test(j.$1)) out.putIfAbsent(j.$1.id, () => j.$1);
+    }
+    return out.values.toList();
+  }
+
+  /// 1.0.0+14: makes sure a pickup queued from here can be found by the retry.
+  void _jobFor(pk.Pickup pu) {
+    if (pickupJobs.containsKey(pu.id)) return;
+    for (final pr in pickupHooks.store?.projects ?? const <pk.Project>[]) {
+      if (pr.id == pu.projectId) {
+        pickupJobs[pu.id] = (pu, pr);
+        return;
+      }
+    }
+  }
+
+  /// r4: [d] has a queued sample send (other than [except]).
+  bool _dayHasQueuedSamples(FieldDay d, {FieldSample? except}) {
+    final ids = {for (final s in d.samples) if (s != except) s.id};
+    return outbox.any((o) => o.kind == 'sample' && ids.contains(o.id));
+  }
+
+  /// r4: sends [d]'s queued samples (plus [also]) to the hub in ascending
+  /// current sample number, never queue order, so every field sample ID is
+  /// moved off its old row before another sample takes it. When one that
+  /// already has hub rows does not go (failed, or a refused one still waiting
+  /// [dueAt]), its rows may still carry an older number, so every higher
+  /// number of the day waits in the queue: no hub write ever makes two rows
+  /// share one field sample ID. One with no hub rows yet never holds the rest.
+  Future<(int, SendError?)> _sendInOrder(FieldProject p, FieldDay d, {List<FieldSample> also = const [], DateTime? dueAt}) async {
+    final queued = {for (final o in outbox) if (o.kind == 'sample') o.id};
+    final todo = [for (final x in d.samples) if (queued.contains(x.id) || also.contains(x)) x]..sort((a, b) => a.number.compareTo(b.number));
+    var sent = 0;
+    var hold = false;
+    SendError? err;
+    for (final x in todo) {
+      final hadRows = x.sentAt != null || x.hubTouched;
+      if (!hold && dueAt != null) {
+        final o = outbox.where((o) => o.kind == 'sample' && o.id == x.id).firstOrNull;
+        if (o != null && !o.dueAt(dueAt)) {
+          if (hadRows) hold = true;
+          continue;
+        }
+      }
+      if (hold) {
+        if (!outbox.any((o) => o.kind == 'sample' && o.id == x.id)) {
+          _queue('sample', x.id, err != null && (err.reason == SendFail.offline || err.reason == SendFail.signIn) ? err.reason.name : 'retry');
+        }
+        continue;
+      }
+      try {
+        await _sendSampleNow(p, d, x);
+        _unqueue('sample', x.id);
+        sent++;
+      } catch (e) {
+        final e2 = classifyError(e);
+        if (err == null || e2.reason == SendFail.offline) err = e2;
+        _queue('sample', x.id, e2.reason.name);
+        if (e2.reason == SendFail.refused && dueAt != null) {
+          for (final o in outbox.where((o) => o.kind == 'sample' && o.id == x.id)) {
+            o.lastAttemptAt = dueAt;
+          }
+        }
+        if (hadRows || e2.reason == SendFail.offline || e2.reason == SendFail.signIn) hold = true;
+      }
+    }
+    return (sent, err);
+  }
+
+  /// r4: right after a delete (online), the day's queued items go: samples
+  /// in number order first, then its pickups and day notes. Nothing goes while
+  /// the day is held (a hub delete still queued) or waiting on its project.
+  Future<void> _retryDayNow(FieldDay d) async {
+    final p = projectOfDay(d);
+    if (p == null || !hub.signedIn || dayHeldForDelete(d) || dayWaitingOnProject(d)) return;
+    if (!outbox.any((o) => _dayOfItem(o) == d)) return;
+    final (_, err) = await _sendInOrder(p, d);
+    if (err != null) return;
+    for (final o in [...outbox]) {
+      if (!outbox.contains(o) || (o.kind != 'pickup' && o.kind != 'daynotes') || _dayOfItem(o) != d) continue;
+      try {
+        if (o.kind == 'daynotes') {
+          await _sendDayNotesNow(p, d);
+        } else {
+          final job = pickupJobs[o.id] ?? pickupLookup?.call(o.id);
+          if (job == null) continue;
+          await _sendPickupNow(job.$1, job.$2);
+        }
+        _unqueue(o.kind, o.id);
+      } catch (e) {
+        final e2 = classifyError(e);
+        _queue(o.kind, o.id, e2.reason.name);
+        if (e2.reason == SendFail.offline) return;
+      }
+    }
+  }
+
+  /// Recently Deleted → Restore. 1.0.0+14: the restored sample takes the
+  /// lowest open number on the day; nothing else moves.
   Future<void> restoreSample(FieldDay d, FieldSample s) => _serial(() async {
         d.deletedSamples.remove(s);
         s.deletedAt = null;
-        // 1.0.0+13: a newer sample took this number meanwhile. An unsent one
-        // moves to the next open number; one already sent keeps its number and
-        // the restored sample takes the next open number instead.
-        final holders = d.samples.where((x) => !identical(x, s) && x.number == s.number).toList();
+        // r4: its hub delete may still be waiting. It always stays first in
+        // line (its hub rows may still carry an older number than the phone
+        // shows), and the sample is sent again after it, with the day's other
+        // sends in number order, so the hub never has two rows with one field
+        // sample ID at any moment.
+        final n = d.lowestOpenNumber(skip: s);
         if (!d.samples.contains(s)) d.samples.add(s);
-        if (holders.isNotEmpty) {
-          final h = holders.first;
-          // A sample that reached the hub, or is on ANY pickup (sent or not),
-          // keeps its number: the restored sample takes the next open one.
-          final hKeeps = h.sentAt != null || h.hubTouched || _onAnyPickup(h.id);
-          final mover = hKeeps ? s : h;
-          mover.number = d.lowestOpenNumber(skip: mover);
-          if (mover.number > d.lastSampleNumber) d.lastSampleNumber = mover.number;
+        if (n != s.number) {
+          s.number = n;
           // Already in Master under the old number: send again (same rows).
-          if (mover.sentHash != null || mover.hubTouched) _queue('sample', mover.id, 'renumbered');
+          await _renumbered(d, s);
         }
+        if (s.number > d.lastSampleNumber) d.lastSampleNumber = s.number;
         d.samples.sort((a, b) => a.number.compareTo(b.number));
         if (s.queuedAtDelete) _queue('sample', s.id, 'restored');
         s.queuedAtDelete = false;
+        // r3: back on the pickup it was on.
+        await _backOnPickups(d, s);
         await changed();
       });
 
   /// Delete permanently (from the Delete Sample choice or Recently Deleted).
   /// Removes it from the phone and, if it ever reached the hub, its full and
   /// Review rows too, through the offline-safe queue.
-  Future<SendOutcome> deleteSample(FieldDay d, FieldSample s) => _serial(() async {
-        if (s.number > d.lastSampleNumber) d.lastSampleNumber = s.number;
+  Future<SendOutcome> deleteSample(FieldDay d, FieldSample s) => _deleteSample(d, s);
+
+  /// [closeGap] false: the whole day is going (nothing left to renumber).
+  Future<SendOutcome> _deleteSample(FieldDay d, FieldSample s, {bool closeGap = true}) => _serial(() async {
         final wasQueued = s.queuedAtDelete || s.hubTouched || outbox.any((o) => o.kind == 'sample' && o.id == s.id);
         d.samples.remove(s);
         d.deletedSamples.remove(s);
         outbox.removeWhere((o) => o.kind == 'sample' && o.id == s.id);
-        if (s.sentAt == null && !wasQueued) {
-          await changed();
-          return const SendOutcome();
+        // r3: the hub delete goes (or is queued) BEFORE the day is renumbered,
+        // so it is always ahead of the resends; then off its pickups; then the
+        // day's live samples close up to 1..n.
+        var out = const SendOutcome();
+        if (s.sentAt != null || wasQueued) {
+          final err = await _removeFromHub(d, s.id);
+          out = err == null ? const SendOutcome(sent: 1) : SendOutcome(queued: 1, error: err);
         }
-        if (!hub.signedIn) {
-          d.reservedNumbers[s.id] = s.number;
-          _queue('delete', s.id, 'signIn');
-          await changed();
-          return const SendOutcome(queued: 1, error: SendError(SendFail.signIn));
-        }
-        try {
-          await _deleteSampleFromHub(s.id);
-          _unqueue('delete', s.id);
-          await changed();
-          return const SendOutcome(sent: 1);
-        } catch (e) {
-          final err = classifyError(e);
-          d.reservedNumbers[s.id] = s.number;
-          _queue('delete', s.id, err.reason.name);
-          await changed();
-          return SendOutcome(queued: 1, error: err);
-        }
+        await _dropFromPickups(s, keep: false);
+        if (closeGap) await _compact(d);
+        // r4: the delete went through online: the day's resends go now, in
+        // number order (not on the 60 s timer).
+        if (closeGap) await _retryDayNow(d);
+        await changed();
+        return out;
       });
 
   // ---------- day edit / delete ----------
@@ -431,6 +676,8 @@ class FieldStore extends ChangeNotifier {
           if (!isValidWo(d.woNumber) && isValidWo(woNumber)) d.woNumber = normalizeWo(woNumber);
           if (d.contractor.isEmpty) d.contractor = contractor;
         }
+        // 1.0.0+14: a pickup sent before the link goes again with it.
+        _relinkPickups(d);
         await changed();
       });
 
@@ -448,6 +695,8 @@ class FieldStore extends ChangeNotifier {
           if (s.sentHash != null || s.hubTouched) _queue('sample', s.id, 'edited');
         }
         if (d.notesSentHash != null) _queue('daynotes', d.id, 'edited');
+        // 1.0.0+14: a pickup sent before the link goes again with it.
+        _relinkPickups(d);
         await changed();
       });
 
@@ -490,7 +739,7 @@ class FieldStore extends ChangeNotifier {
     var queued = 0;
     SendError? err;
     for (final s in [...d.samples, ...d.deletedSamples]) {
-      final r = await deleteSample(d, s);
+      final r = await _deleteSample(d, s, closeGap: false);
       queued += r.queued;
       err ??= r.error;
     }
@@ -657,7 +906,7 @@ class FieldStore extends ChangeNotifier {
       ph.hubHash = bytesHash;
     }
     final hash = s.contentHash();
-    final sampleId = effectiveInfo(s, 'field_sample_id', day: d);
+    final sampleId = sendFieldSampleId(d, s);
     await hub.upsert(
       target,
       HubRecord(
@@ -680,6 +929,25 @@ class FieldStore extends ChangeNotifier {
     );
     s.sentAt = DateTime.now();
     s.sentHash = hash;
+    // 1.0.0+14: the day's samples went to a Master record: a pickup from this
+    // day sent without that link goes again (same row) to carry it.
+    _relinkPickups(d);
+  }
+
+  /// 1.0.0+14: Master record id each pickup row was last sent with ('' =
+  /// none), so a pickup from a day linked later is sent again with the link.
+  Map<String, String> pickupLinks = {};
+
+  /// 1.0.0+14: queues every sent pickup from [d] whose hub row does not carry
+  /// the day's Master record yet. The typed WO is not needed for this.
+  void _relinkPickups(FieldDay d) {
+    final link = d.workOrderId ?? '';
+    if (link.isEmpty) return;
+    for (final pu in _pickupsOf((p) => p.dayId == d.id)) {
+      if (!sentPickups.contains(pu.id) || pickupLinks[pu.id] == link) continue;
+      _jobFor(pu);
+      _queue('pickup', pu.id, 'linked');
+    }
   }
 
   Future<void> _sendDayNotesNow(FieldProject p, FieldDay d) async {
@@ -719,6 +987,39 @@ class FieldStore extends ChangeNotifier {
           if (dayNotesNeedSend(loc.day)) _queue('daynotes', loc.day.id, waitingOnProjectDetail);
           await changed();
           return const SendOutcome(queued: 1, error: SendError(SendFail.noWorkOrder, waitingOnProjectDetail));
+        }
+        if (dayHeldForDelete(loc.day)) {
+          // r3: a hub delete for this day goes first; this waits behind it.
+          _queue('sample', s.id, heldForDeleteDetail);
+          if (dayNotesNeedSend(loc.day)) _queue('daynotes', loc.day.id, heldForDeleteDetail);
+          await changed();
+          return SendOutcome(queued: 1, error: _heldError(loc.day));
+        }
+        if (_dayHasQueuedSamples(loc.day, except: s)) {
+          // r4: the day's queued sends go first, and with this one in
+          // ascending sample number.
+          _sending = true;
+          notifyListeners();
+          try {
+            final (_, err) = await _sendInOrder(loc.project, loc.day, also: [s]);
+            final mine = outbox.where((o) => o.kind == 'sample' && o.id == s.id).firstOrNull;
+            if (mine == null) {
+              if (err == null && dayNotesNeedSend(loc.day)) {
+                try {
+                  await _sendDayNotesNow(loc.project, loc.day);
+                  _unqueue('daynotes', loc.day.id);
+                } catch (_) {
+                  _queue('daynotes', loc.day.id, 'retry');
+                }
+              }
+              return const SendOutcome(sent: 1);
+            }
+            if (mine.lastError == SendFail.refused.name) return SendOutcome(failed: 1, error: err);
+            return SendOutcome(queued: 1, error: err ?? const SendError(SendFail.refused));
+          } finally {
+            _sending = false;
+            await changed();
+          }
         }
         _sending = true;
         notifyListeners();
@@ -769,6 +1070,21 @@ class FieldStore extends ChangeNotifier {
           await changed();
           return SendOutcome(skipped: skip, queued: q, error: const SendError(SendFail.noWorkOrder, waitingOnProjectDetail));
         }
+        if (dayHeldForDelete(d)) {
+          // r3: a hub delete for this day goes first; everything waits behind it.
+          var q = 0, skip = 0;
+          for (final s in [...d.samples]..sort((a, b) => a.number.compareTo(b.number))) {
+            if (s.isSentAndCurrent || !s.hasAnyData) {
+              skip++;
+              continue;
+            }
+            _queue('sample', s.id, heldForDeleteDetail);
+            q++;
+          }
+          if (dayNotesNeedSend(d)) _queue('daynotes', d.id, heldForDeleteDetail);
+          await changed();
+          return SendOutcome(skipped: skip, queued: q, error: _heldError(d));
+        }
         _sending = true;
         notifyListeners();
         var sent = 0, skipped = 0, queued = 0, failed = 0;
@@ -776,16 +1092,24 @@ class FieldStore extends ChangeNotifier {
         SendError? firstErr;
         try {
           final todo = [...d.samples]..sort((a, b) => a.number.compareTo(b.number));
+          // r4: a queued resend (e.g. renumbered) is sent too, in number order.
+          final inQueue = {for (final o in outbox) if (o.kind == 'sample') o.id};
+          var hold = false;
           for (final s in todo) {
-            if (s.isSentAndCurrent || !s.hasAnyData) {
+            if ((s.isSentAndCurrent || !s.hasAnyData) && !inQueue.contains(s.id)) {
               skipped++;
               continue;
             }
-            if (firstErr != null && firstErr.reason == SendFail.offline) {
-              _queue('sample', s.id, 'offline');
+            if (hold) {
+              // r4: after a failure the higher numbers wait in the queue, so
+              // no field sample ID is ever on two rows.
+              final fe = firstErr!;
+              final why = fe.reason == SendFail.offline || fe.reason == SendFail.signIn ? fe.reason.name : 'retry';
+              if (!outbox.any((o) => o.kind == 'sample' && o.id == s.id)) _queue('sample', s.id, why);
               queued++;
               continue;
             }
+            final hadRows = s.sentAt != null || s.hubTouched;
             try {
               await _sendSampleNow(p, d, s);
               _unqueue('sample', s.id);
@@ -793,6 +1117,7 @@ class FieldStore extends ChangeNotifier {
             } catch (e) {
               final err = classifyError(e);
               firstErr ??= err;
+              if (hadRows || err.reason == SendFail.offline || err.reason == SendFail.signIn) hold = true;
               if (err.reason == SendFail.offline || err.reason == SendFail.signIn) {
                 _queue('sample', s.id, err.reason.name);
                 queued++;
@@ -831,10 +1156,23 @@ class FieldStore extends ChangeNotifier {
         if (outbox.isEmpty || !hub.signedIn) return 0;
         var done = 0;
         final at = now ?? DateTime.now();
+        // r3: a second pass sends, in order, what a hub delete held, once that
+        // delete has gone through in the first pass.
+        var held = false, freed = false, offline = false;
+        for (var pass = 0; pass < 2 && !offline && (pass == 0 || (held && freed)); pass++) {
+        held = false;
+        // r4: days whose samples already went in this pass.
+        final daysDone = <String>{};
         for (final o in [...outbox]) {
+          if (!outbox.contains(o)) continue;
           if (!o.dueAt(at)) continue;
           // 1.0.0+13: a Waiting-on-project day's items stay queued.
           if (_heldForProject(o)) continue;
+          // r3: a day with a hub delete still queued sends nothing else.
+          if (o.kind != 'delete' && o.kind != 'pickupdelete' && o.kind != 'notesdelete' && _heldForDelete(o)) {
+            held = true;
+            continue;
+          }
           try {
             if (o.kind == 'sample') {
               final loc = findSample(o.id);
@@ -842,8 +1180,17 @@ class FieldStore extends ChangeNotifier {
                 _unqueue(o.kind, o.id);
                 continue;
               }
-              final s = loc.day.samples.firstWhere((x) => x.id == o.id);
-              await _sendSampleNow(loc.project, loc.day, s);
+              // r4: all of the day's queued samples go now, in ascending
+              // sample number (never queue order); the first that does not
+              // go holds the higher numbers.
+              if (!daysDone.add(loc.day.id)) continue;
+              final (n, err) = await _sendInOrder(loc.project, loc.day, dueAt: at);
+              done += n;
+              if (err?.reason == SendFail.offline) {
+                offline = true;
+                break;
+              }
+              continue;
             } else if (o.kind == 'daynotes') {
               final loc = findDay(o.id);
               if (loc == null) {
@@ -853,7 +1200,8 @@ class FieldStore extends ChangeNotifier {
               await _sendDayNotesNow(loc.project, loc.day);
             } else if (o.kind == 'delete') {
               await _deleteSampleFromHub(o.id);
-              _releaseNumber(o.id);
+              deleteDays.remove(o.id);
+              freed = true;
             } else if (o.kind == 'notesdelete') {
               await hub.deleteRows(['daynotes-${o.id}']);
             } else if (o.kind == 'pickupdelete') {
@@ -872,16 +1220,31 @@ class FieldStore extends ChangeNotifier {
             final err = classifyError(e);
             _queue(o.kind, o.id, err.reason.name);
             if (err.reason == SendFail.refused) o.lastAttemptAt = at;
-            if (err.reason == SendFail.offline) break;
+            if (err.reason == SendFail.offline) {
+              offline = true;
+              break;
+            }
             // noWorkOrder / refused: keep it queued with the reason so the
             // day shows it. Never dropped silently.
           }
+        }
         }
         await changed();
         return done;
       });
 
   bool _heldForProject(OutboxItem o) {
+    final d = _dayOfItem(o);
+    return d != null && dayWaitingOnProject(d);
+  }
+
+  /// r3: an item of a day whose hub delete is still queued.
+  bool _heldForDelete(OutboxItem o) {
+    final d = _dayOfItem(o);
+    return d != null && dayHeldForDelete(d);
+  }
+
+  FieldDay? _dayOfItem(OutboxItem o) {
     FieldDay? d;
     if (o.kind == 'sample') {
       d = findSample(o.id)?.day;
@@ -891,7 +1254,7 @@ class FieldStore extends ChangeNotifier {
       final job = pickupJobs[o.id] ?? pickupLookup?.call(o.id);
       if (job != null && job.$1.dayId.isNotEmpty) d = _dayById(job.$1.dayId);
     }
-    return d != null && dayWaitingOnProject(d);
+    return d;
   }
 
   // ---------- pickup ----------
@@ -909,7 +1272,7 @@ class FieldStore extends ChangeNotifier {
     // the pickup under, so the pickup goes by its samples' WOs instead.
     final groups = day != null && !isValidWo(day.woNumber) && (day.workOrderId ?? '').isEmpty ? _pickupWoGroups(pickup, day) : const <(String, List<pk.Sample>)>[];
     if (groups.isEmpty) {
-      await _sendPickupPart(pickup, project);
+      pickupLinks[pickup.id] = await _sendPickupPart(pickup, project) ?? '';
       await _dropStalePickupRows(pickup.id, {'pickup-${pickup.id}'});
       return;
     }
@@ -1020,7 +1383,8 @@ class FieldStore extends ChangeNotifier {
     pickupKeys.remove(id);
   }
 
-  Future<void> _sendPickupPart(pk.Pickup pickup, pk.Project project, {String? wo, String? key, String files = '', bool markSent = true}) async {
+  /// Returns the Master record id the row went to (null = none).
+  Future<String?> _sendPickupPart(pk.Pickup pickup, pk.Project project, {String? wo, String? key, String files = '', bool markSent = true}) async {
     // Opened from a day: it goes on that day's Master work order, like the tests.
     final day = pickup.dayId.isEmpty ? null : _dayById(pickup.dayId);
     // r5: from a day, the WO shown is the day's current typed WO (the copy on
@@ -1059,6 +1423,7 @@ class FieldStore extends ChangeNotifier {
     );
     confirmPickup(pickup, DateTime.now());
     if (markSent) sentPickups.add(pickup.id);
+    return target.workOrderId;
   }
 
   /// The pickup's photos, its map picture (pin) and its traced route picture
@@ -1155,10 +1520,21 @@ class FieldStore extends ChangeNotifier {
           await changed();
           return const SendOutcome(queued: 1, error: SendError(SendFail.noWorkOrder, waitingOnProjectDetail));
         }
+        if (pday != null && dayHeldForDelete(pday)) {
+          // r3: a hub delete for this day goes first.
+          _queue('pickup', pickup.id, heldForDeleteDetail);
+          await changed();
+          return SendOutcome(queued: 1, error: _heldError(pday));
+        }
         if (!hub.signedIn) {
           _queue('pickup', pickup.id, 'signIn');
           await changed();
           return const SendOutcome(queued: 1, error: SendError(SendFail.signIn));
+        }
+        if (pday != null && _dayHasQueuedSamples(pday)) {
+          // r4: the day's queued sample sends go first, in number order.
+          final pp = projectOfDay(pday);
+          if (pp != null) await _sendInOrder(pp, pday);
         }
         try {
           await _sendPickupNow(pickup, project);

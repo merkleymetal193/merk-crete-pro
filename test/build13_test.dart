@@ -195,15 +195,16 @@ void main() {
       return (store, d);
     }
 
-    test('a new sample takes the lowest open number', () async {
+    test('a new sample takes the lowest open number (1.0.0+14: a delete closes the gap, so it is max + 1)', () async {
       final (store, d) = await day();
       final s1 = await store.addSample(d);
       final s2 = await store.addSample(d);
-      await store.addSample(d);
+      final s3 = await store.addSample(d);
       await store.deleteSample(d, s2);
-      expect((await store.addSample(d)).number, 2);
+      expect(s3.number, 2, reason: '1.0.0+14: the gap is closed');
+      expect((await store.addSample(d)).number, 3);
       await store.deleteSample(d, s1);
-      expect((await store.addSample(d)).number, 1);
+      expect((await store.addSample(d)).number, 3);
       expect((await store.addSample(d)).number, 4);
     });
 
@@ -214,11 +215,11 @@ void main() {
       await store.addSample(d);
       await store.moveSampleToRecentlyDeleted(d, s2);
       final n = await store.addSample(d);
-      expect(n.number, 2);
+      expect(n.number, 3, reason: '1.0.0+14: the old 3 dropped to 2, so the new one is 3');
       await store.restoreSample(d, s2);
-      expect(s2.number, 2);
-      expect(n.number, 4);
-      expect(effectiveInfo(n, 'field_sample_id', day: d), 'WO1-26-31540-C04');
+      expect(s2.number, 4, reason: '1.0.0+14: the restored sample takes the lowest open number');
+      expect(n.number, 3, reason: '1.0.0+14: nothing else moves on restore');
+      expect(effectiveInfo(n, 'field_sample_id', day: d), 'WO1-26-31540-C03');
     });
 
     test('restore: a newer sample already sent keeps its number; the restored one takes the next open number', () async {
@@ -241,9 +242,10 @@ void main() {
       s2.truck = '22';
       await store.sendSample(s2);
       await store.moveSampleToRecentlyDeleted(d, s2);
-      expect((await store.addSample(d)).number, 3);
+      expect((await store.addSample(d)).number, 2, reason: '1.0.0+14: Recently Deleted no longer holds its number');
       await store.restoreSample(d, s2);
-      expect(s2.number, 2);
+      expect(s2.number, 3, reason: '1.0.0+14: the lowest open number');
+      expect(store.outbox.any((o) => o.kind == 'sample' && o.id == s2.id), isTrue, reason: 'in Master: sent again (same rows) with the new number');
     });
 
     test('a restored sample that was in Master and is renumbered is queued to send again', () async {
