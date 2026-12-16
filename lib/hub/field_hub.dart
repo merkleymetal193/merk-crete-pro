@@ -22,6 +22,10 @@ enum SendFail {
 const waitingOnProjectDetail = 'waitingProject';
 const waitingOnProjectMessage = 'Waiting on project. Saved, will send once the project number is in.';
 
+/// 1.0.0+16: queue reason for an item sent with no Master record while a
+/// real WO is typed; a retry sends it again once Master has that WO.
+const awaitingWoDetail = 'awaitingWo';
+
 /// 1.0.0+13: detail of a send held because the typed WO is already on a
 /// different Master record (it is not written onto the linked Pending one).
 const woOnOtherRecordDetail = 'woOnOtherRecord';
@@ -229,7 +233,10 @@ class SupabaseHubGateway implements HubGateway {
       }
       if (wo == null) {
         // r5: a pickup that names a real WO not in Master is held, not sent unlinked.
-        if (requireWorkOrder || isValidWo(woNumber)) throw const SendError(SendFail.noWorkOrder);
+        // 1.0.0+16 (Chris, Dec 15 8:24 PM): a sample or day-notes send is never
+        // held for a missing or unmatched Master WO. It goes now without a
+        // link; when the WO is filled in later it goes again, linked.
+        if (!requireWorkOrder && isValidWo(woNumber)) throw const SendError(SendFail.noWorkOrder);
         return HubTarget(companyId: companyId, userId: user.id);
       }
       return HubTarget(companyId: companyId, userId: user.id, projectId: wo['project_id'] as String?, workOrderId: wo['id'] as String?);

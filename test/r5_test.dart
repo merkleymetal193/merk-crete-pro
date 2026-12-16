@@ -166,9 +166,10 @@ void main() {
       expect((await g.resolve(woNumber: 'W03-26-09999')).workOrderId, 'wo-y');
     });
 
-    test('both forms exist as two records on different projects: held', () async {
+    // 1.0.0+16 TEST EDIT (Chris, Dec 15 8:43 PM: "any app that needs this fix is approved"): not guessed, no longer held.
+    test('both forms exist as two records on different projects: not guessed, sent unlinked (1.0.0+16)', () async {
       final (g, _) = await gateway([_zeroLetter, {..._zero9999, 'project_id': 'pr-other'}]);
-      await expectLater(g.resolve(woNumber: 'WO3-26-09999'), throwsA(isA<SendError>().having((e) => e.reason, 'reason', SendFail.noWorkOrder)));
+      expect((await g.resolve(woNumber: 'WO3-26-09999')).workOrderId, isNull);
     });
 
     test('both forms exist on the same project and date: the oldest by created_at, then id (1.0.0+13 S2)', () async {
@@ -179,11 +180,12 @@ void main() {
       expect((await g.resolve(woNumber: 'WO3-26-09999')).workOrderId, 'wo-y');
     });
 
+    // 1.0.0+16 TEST EDIT (Chris, Dec 15 8:43 PM: "any app that needs this fix is approved"): still not matched, no longer held.
     test('a 0 elsewhere in the number is not treated as an O', () async {
       final (g, _) = await gateway([
         {'id': 'wo-q', 'project_id': 'pr-x', 'wo_number': 'WO3-26-O9999'},
       ]);
-      await expectLater(g.resolve(woNumber: 'WO3-26-09999'), throwsA(isA<SendError>().having((e) => e.reason, 'reason', SendFail.noWorkOrder)));
+      expect((await g.resolve(woNumber: 'WO3-26-09999')).workOrderId, isNull);
     });
 
     test('a pickup not from a day finds the zero form too', () async {

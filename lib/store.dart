@@ -876,7 +876,36 @@ class FieldStore extends ChangeNotifier {
   /// The hub refused this item (4xx); it is kept and retried later.
   bool needsAttention(String kind, String id) => outbox.any((o) => o.kind == kind && o.id == id && o.lastError == SendFail.refused.name);
 
-  void _unqueue(String kind, String id) => outbox.removeWhere((o) => o.kind == kind && o.id == id);
+  void _unqueue(String kind, String id) {
+    outbox.removeWhere((o) => o.kind == kind && o.id == id);
+    // 1.0.0+16: sent without a Master record although a real WO is typed:
+    // kept in the queue (no badge, shows Sent) so a retry links it as soon
+    // as Master has that WO.
+    if (_awaitingLink.remove('$kind:$id')) _queue(kind, id, awaitingWoDetail);
+  }
+
+  /// 1.0.0+16: 'kind:id' of items that just went to the hub with no Master
+  /// record while the day names a real WO (Chris, Dec 15: a missing WO never
+  /// holds a send; once it is filled in it goes everywhere needed).
+  final Set<String> _awaitingLink = {};
+
+  void _noteLink(HubTarget t, FieldDay d, String kind, String id) {
+    if (t.workOrderId == null && isValidWo(d.woNumber)) {
+      _awaitingLink.add('$kind:$id');
+    } else {
+      _awaitingLink.remove('$kind:$id');
+    }
+  }
+
+  /// 1.0.0+16: an item waiting for its WO to show up in Master goes again
+  /// only once the day is linked or Master has the day's WO (a lookup only,
+  /// the same cost as the old held retry). Otherwise it stays queued.
+  Future<bool> _linkReady(OutboxItem o) async {
+    final d = _dayOfItem(o);
+    if (d == null || d.workOrderId != null || !isValidWo(d.woNumber)) return true;
+    final t = await hub.resolve(woNumber: d.woNumber);
+    return t.workOrderId != null;
+  }
 
   Future<void> _sendSampleNow(FieldProject p, FieldDay d, FieldSample s) async {
     final target = await hub.resolve(workOrderId: d.workOrderId, woNumber: d.woNumber);
@@ -887,7 +916,10 @@ class FieldStore extends ChangeNotifier {
     s.hubTouched = true;
     final measure = measureById(s.measureId);
     final paths = <String, String>{};
-    for (final ph in s.photos) {
+    // 1.0.0+16: no Master record yet = no project folder for pictures; they
+    // go on the resend that follows the link (the rows go now).
+    final photosNow = target.projectId == null ? const <FieldPhoto>[] : s.photos;
+    for (final ph in photosNow) {
       final bytes = await readPhoto(ph.path);
       if (bytes == null) continue;
       final bytesHash = contentHashOf(base64Encode(bytes));
@@ -932,6 +964,7 @@ class FieldStore extends ChangeNotifier {
     // 1.0.0+14: the day's samples went to a Master record: a pickup from this
     // day sent without that link goes again (same row) to carry it.
     _relinkPickups(d);
+    _noteLink(target, d, 'sample', s.id);
   }
 
   /// 1.0.0+14: Master record id each pickup row was last sent with ('' =
@@ -969,6 +1002,7 @@ class FieldStore extends ChangeNotifier {
       ),
     );
     d.notesSentHash = hash;
+    _noteLink(target, d, 'daynotes', d.id);
   }
 
   /// Stable content hash of the notes (FNV, same as samples).
@@ -1001,8 +1035,15 @@ class FieldStore extends ChangeNotifier {
           _sending = true;
           notifyListeners();
           try {
+            final sentBefore = s.sentAt; // 1.0.0+17
             final (_, err) = await _sendInOrder(loc.project, loc.day, also: [s]);
-            final mine = outbox.where((o) => o.kind == 'sample' && o.id == s.id).firstOrNull;
+            final mineInQueue = outbox.where((o) => o.kind == 'sample' && o.id == s.id).firstOrNull; // 1.0.0+17
+            // 1.0.0+17: a sample that went out now while waiting for its WO
+            // stays queued as awaitingWo so it links later. That entry is not
+            // "still queued" for this send's result. Only when this send wrote
+            // it (sentAt moved): one held back behind an earlier failure keeps
+            // its old sentAt and is still reported as queued.
+            final mine = mineInQueue != null && mineInQueue.lastError == awaitingWoDetail && s.sentAt != sentBefore ? null : mineInQueue;
             if (mine == null) {
               if (err == null && dayNotesNeedSend(loc.day)) {
                 try {
@@ -1174,6 +1215,8 @@ class FieldStore extends ChangeNotifier {
             continue;
           }
           try {
+            // 1.0.0+16: still no Master record for the typed WO: stays queued.
+            if (o.lastError == awaitingWoDetail && !await _linkReady(o)) continue;
             if (o.kind == 'sample') {
               final loc = findSample(o.id);
               if (loc == null) {

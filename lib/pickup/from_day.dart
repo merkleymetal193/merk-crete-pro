@@ -34,7 +34,7 @@ Future<pk.Pickup> pickupFromDay(PickupStore pickups, FieldProject project, Field
           mixId: (s.mix['mix_id'] ?? '').trim(),
           sets: 1,
           perSet: s.breaks.isEmpty ? null : s.breaks.length,
-          castAt: s.times[TruckTime.cast] ?? s.times[TruckTime.sampled],
+          castAt: effectiveCastAt(s),
           testId: s.id,
           setId: effectiveInfo(s, 'field_sample_id', day: day),
         ),

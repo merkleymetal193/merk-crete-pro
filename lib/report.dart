@@ -125,7 +125,7 @@ Map<String, dynamic> sampleHubDetails({
     },
     'times': {
       'batched': s.batchedAt?.toIso8601String(),
-      for (final t in TruckTime.values) t.name: s.times[t]?.toIso8601String(),
+      for (final t in TruckTime.values) t.name: (t == TruckTime.cast ? effectiveCastAt(s) : s.times[t])?.toIso8601String(),
     },
     'results': {
       'ambient_temp_f': s.results[ResultField.ambient],
@@ -183,7 +183,7 @@ Map<String, dynamic> sampleReviewDetails({
     // Vital only: the mix as printed (Mix ID · official name), never the
     // inspector's nickname. No photo paths.
     'mix': [s.mix['mix_id'] ?? '', if ((s.mix['official_name'] ?? '').trim().toLowerCase() != (s.mix['mix_id'] ?? '').trim().toLowerCase()) s.mix['official_name'] ?? ''].where((x) => x.trim().isNotEmpty).join(' · '),
-    'times': {for (final t in TruckTime.values) t.label: s.times[t] == null ? '' : hm(s.times[t]!)},
+    'times': {for (final t in TruckTime.values) t.label: (t == TruckTime.cast ? effectiveCastAt(s) : s.times[t]) == null ? '' : hm((t == TruckTime.cast ? effectiveCastAt(s) : s.times[t])!)},
     'ambient_temp_f': s.results[ResultField.ambient],
     'concrete_temp_f': s.results[ResultField.concrete],
     'slump_in': s.results[ResultField.slump],

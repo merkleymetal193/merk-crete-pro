@@ -294,7 +294,10 @@ void main() {
     Map<String, dynamic> rec(String id, String no, {String project = 'pr-a', String? date = '2026-12-10', String? created}) =>
         {'id': id, 'project_id': project, 'wo_number': no, 'work_date': date, 'created_at': created};
 
-    final heldNoWo = throwsA(isA<SendError>().having((e) => e.reason, 'reason', SendFail.noWorkOrder));
+    // 1.0.0+16 TEST EDIT (Chris, Dec 15 8:43 PM: "any app that needs this fix is approved"):
+    // a WO that matches different jobs is still never guessed, but the send is
+    // no longer held: it goes with no Master record.
+    Future<void> unlinked(SupabaseHubGateway g) async => expect((await g.resolve(woNumber: 'WO3-26-09999')).workOrderId, isNull);
 
     test('same project and date: the oldest by created_at is the target, always', () async {
       final g = await gw([
@@ -312,19 +315,19 @@ void main() {
       expect((await g.resolve(woNumber: 'WO3-26-09999')).workOrderId, 'wo-a');
     });
 
-    test('different projects: held', () async {
+    test('different projects: not guessed, sent unlinked (1.0.0+16)', () async {
       final g = await gw([rec('wo-1', 'WO3-26-09999'), rec('wo-2', 'W03-26-09999', project: 'pr-b')]);
-      await expectLater(g.resolve(woNumber: 'WO3-26-09999'), heldNoWo);
+      await unlinked(g);
     });
 
-    test('different dates: held', () async {
+    test('different dates: not guessed, sent unlinked (1.0.0+16)', () async {
       final g = await gw([rec('wo-1', 'WO3-26-09999'), rec('wo-2', 'W03-26-09999', date: '2026-12-11')]);
-      await expectLater(g.resolve(woNumber: 'WO3-26-09999'), heldNoWo);
+      await unlinked(g);
     });
 
-    test('a date on one side only: held', () async {
+    test('a date on one side only: not guessed, sent unlinked (1.0.0+16)', () async {
       final g = await gw([rec('wo-1', 'WO3-26-09999'), rec('wo-2', 'W03-26-09999', date: null)]);
-      await expectLater(g.resolve(woNumber: 'WO3-26-09999'), heldNoWo);
+      await unlinked(g);
     });
 
     test('free-text number (not a WO format): the lookup is ordered by created_at, then id (as S2)', () async {

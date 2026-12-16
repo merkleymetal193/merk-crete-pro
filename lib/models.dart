@@ -531,6 +531,26 @@ bool isPendingWo(String wo, [String projectNumber = '']) => !isValidWo(wo);
 /// The stored text is only changed to the one written form (see normalizeWo).
 String woShown(String wo, [String projectNumber = '']) => isValidWo(wo) ? normalizeWo(wo) : 'Pending';
 
+/// 1.0.0+16: the cast date/time every output uses. Specimens are cast a few
+/// minutes after the sample is taken, so a cast time typed across midnight
+/// (the Edit time Date box keeps the old stamp's date) is moved by whole days
+/// to the date that puts it within 12 hours of Sampled. No cast stamp: the
+/// Sampled time (same fallback the Test Info date and the pickup already use).
+DateTime? effectiveCastAt(FieldSample s) {
+  final cast = s.times[TruckTime.cast];
+  final sampled = s.times[TruckTime.sampled];
+  if (cast == null) return sampled;
+  if (sampled == null) return cast;
+  var c = cast;
+  while (c.difference(sampled) > const Duration(hours: 12)) {
+    c = DateTime(c.year, c.month, c.day - 1, c.hour, c.minute, c.second, c.millisecond, c.microsecond);
+  }
+  while (sampled.difference(c) > const Duration(hours: 12)) {
+    c = DateTime(c.year, c.month, c.day + 1, c.hour, c.minute, c.second, c.millisecond, c.microsecond);
+  }
+  return c;
+}
+
 /// The WO a sample goes under: its own when typed, else the day's. Empty
 /// (Pending) unless it is a valid WO.
 String sampleWo(FieldDay d, FieldSample s) {

@@ -173,7 +173,7 @@ String autoInfo(FieldSample s, String key, {required FieldDay day, String measur
     case 'uw_measure':
       return measureCode;
     case 'date_cast':
-      final c = s.times[TruckTime.cast] ?? s.times[TruckTime.sampled];
+      final c = effectiveCastAt(s);
       return c == null ? '' : mdy(c);
     case 'time_sampled':
       final t = s.times[TruckTime.sampled];
