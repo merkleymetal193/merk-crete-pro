@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'remote/remote_service.dart';
 import 'hub/field_hub.dart';
+import 'hub/hub_merge.dart'; // ADD (1.0.0+19)
 import 'models.dart';
 import 'pickup/hooks.dart';
 import 'pickup/from_day.dart' show refreshPickupCasts;
@@ -131,6 +132,14 @@ class FieldStore extends ChangeNotifier {
         // 1.0.0+18 r3 F4: files the hub refused (logged once, not retried).
         final rf = j['refusedFiles'];
         if (rf is List) refusedFiles = {for (final x in rf) '$x'};
+        // ADD (1.0.0+19): hub-merge state (last synced spoken fields per sample).
+        final hm = j['hubMerge'];
+        if (hm is Map) {
+          hubMerge = {
+            for (final e in hm.entries)
+              if (e.value is Map) '${e.key}': {for (final f in (e.value as Map).entries) '${f.key}': '${f.value}'},
+          };
+        }
         final pr = j['pickupRoutes'];
         if (pr is Map) {
           pickupRoutes = {
@@ -148,8 +157,10 @@ class FieldStore extends ChangeNotifier {
       remoteEnabled = remote.enabled;
       save();
     };
+    _applyHubUnitWeights(); // ADD (1.0.0+19)
     loaded = true;
     notifyListeners();
+    unawaited(pullHubEdits()); // ADD (1.0.0+19): app load pulls Master Pocket Mode edits
   }
 
   Future<void> startRemote() => remote.start(savedId: remoteButtonId, enabled: remoteEnabled);
@@ -173,6 +184,7 @@ class FieldStore extends ChangeNotifier {
         if (pickupRemoved.isNotEmpty) 'pickupRemoved': pickupRemoved,
         if (unfiledFiles.isNotEmpty) 'unfiledFiles': unfiledFiles, // 1.0.0+18 r2
         if (refusedFiles.isNotEmpty) 'refusedFiles': refusedFiles.toList(), // 1.0.0+18 r3 F4
+        if (hubMerge.isNotEmpty) 'hubMerge': hubMerge, // ADD (1.0.0+19)
       }),
     );
   }
@@ -1138,6 +1150,7 @@ class FieldStore extends ChangeNotifier {
     // the sample, or its file unreadable) is dropped, so the sample stops
     // being re-sent. Reached only when the loop finished (no offline/signIn).
     refusedFiles.removeWhere((k) => k.startsWith('sample|${s.id}|') && !liveHeld.any(k.startsWith));
+    await _mergeHubBeforeSend(d, s); // ADD (1.0.0+19): pull Master Pocket Mode edits first
     final hash = s.contentHash();
     final sampleId = sendFieldSampleId(d, s);
     await hub.upsert(
@@ -1162,6 +1175,7 @@ class FieldStore extends ChangeNotifier {
     );
     s.sentAt = DateTime.now();
     s.sentHash = hash;
+    _noteHubBaseAfterSend(s); // ADD (1.0.0+19)
     // 1.0.0+14: the day's samples went to a Master record: a pickup from this
     // day sent without that link goes again (same row) to carry it.
     _relinkPickups(d);
@@ -1422,6 +1436,7 @@ class FieldStore extends ChangeNotifier {
   /// too). An item the hub refuses is badged, waits longer each time, and
   /// never blocks the items behind it.
   Future<int> retryOutbox({DateTime? now}) => _serial(() async {
+        await _pullHubEditsNow(); // ADD (1.0.0+19): refresh pulls Master Pocket Mode edits
         if (outbox.isEmpty || !hub.signedIn) return 0;
         var done = 0;
         final at = now ?? DateTime.now();
@@ -1899,6 +1914,164 @@ class FieldStore extends ChangeNotifier {
     remote.dispose();
     super.dispose();
   }
+
+  // ---------- ADD (1.0.0+19): Master +20 Pocket Mode hub edits ----------
+
+  /// Per sample id: the spoken fields as both sides last agreed (after a
+  /// Crete send or a pull), plus 'hub_unit_weight' when a hub unit weight is
+  /// kept for a sample with no gross/tare. Saved under 'hubMerge'.
+  Map<String, Map<String, String>> hubMerge = {};
+
+  /// Longest a hub read for the merge may take before the send goes on
+  /// without it (a hung connection never holds a send).
+  static const hubMergeTimeout = Duration(seconds: 10);
+
+  Iterable<(FieldDay, FieldSample)> get _allSamples sync* {
+    for (final p in projects) {
+      for (final d in p.days) {
+        for (final s in d.samples) {
+          yield (d, s);
+        }
+      }
+    }
+  }
+
+  void _applyHubUnitWeights() {
+    for (final (_, s) in _allSamples) {
+      s.hubUnitWeight = hubMerge[s.id]?['hub_unit_weight'] ?? '';
+    }
+  }
+
+  /// Crete's own value of a spoken field, as it would be sent.
+  String _localSpoken(FieldDay d, FieldSample s, String f) => switch (f) {
+        'concrete_temp' => (s.results[ResultField.concrete] ?? '').trim(),
+        'air_temp' => (s.results[ResultField.ambient] ?? '').trim(),
+        'slump' => (s.results[ResultField.slump] ?? '').trim(),
+        'air_percent' => (s.results[ResultField.air] ?? '').trim(),
+        'unit_weight' => s.unitWeightText.trim(),
+        _ => effectiveInfo(s, 'sample_remarks', day: d).trim(),
+      };
+
+  void _setLocalSpoken(FieldSample s, String f, String v) {
+    switch (f) {
+      case 'concrete_temp':
+        s.results[ResultField.concrete] = v;
+      case 'air_temp':
+        s.results[ResultField.ambient] = v;
+      case 'slump':
+        s.results[ResultField.slump] = v;
+      case 'air_percent':
+        s.results[ResultField.air] = v;
+      case 'remarks':
+        s.info['sample_remarks'] = v;
+    }
+  }
+
+  /// Merges one hub row into its local sample.
+  void _mergeHubRow(FieldDay d, FieldSample s, Map<String, dynamic> details) {
+    final hub = hubSpokenFields(details);
+    final st = hubMerge.putIfAbsent(s.id, () => <String, String>{});
+    // +18 sample never merged by +19: no local edit since its last send.
+    final unchanged = st.isEmpty && s.isSentAndCurrent;
+    for (final f in hubMergeFields) {
+      final h = hub[f] ?? '';
+      if (f == 'unit_weight') {
+        if (_calculatedUw(s)) {
+          // Calculated from gross/tare/VOM in Crete: Crete's calculation wins.
+          s.hubUnitWeight = '';
+          st.remove('hub_unit_weight');
+          st[f] = s.unitWeightText.trim();
+          continue;
+        }
+        final local = s.hubUnitWeight;
+        final merged = mergeHubField(local: local, hub: h, base: st[f], unchangedSinceSend: unchanged);
+        s.hubUnitWeight = merged;
+        if (merged.isNotEmpty) {
+          st['hub_unit_weight'] = merged;
+        } else {
+          st.remove('hub_unit_weight');
+        }
+        // Base = what the hub holds once Crete agrees with it; a kept local
+        // edit leaves the old base, so it still wins on the next merge.
+        if (hubSameValue(merged, h) || h.isEmpty) st[f] = merged;
+        continue;
+      }
+      final local = _localSpoken(d, s, f);
+      final merged = mergeHubField(local: local, hub: h, base: st[f], unchangedSinceSend: unchanged);
+      if (merged != local) _setLocalSpoken(s, f, merged);
+      if (hubSameValue(merged, h) || h.isEmpty) st[f] = merged;
+    }
+  }
+
+  /// After a send: what went out is the agreed value.
+  void _noteHubBaseAfterSend(FieldSample s) {
+    final loc = findSample(s.id);
+    if (loc == null || hub is! HubSampleReader) return;
+    final st = hubMerge.putIfAbsent(s.id, () => <String, String>{});
+    for (final f in hubMergeFields) {
+      st[f] = _localSpoken(loc.day, s, f);
+    }
+  }
+
+  bool _calculatedUw(FieldSample s) {
+    final n = s.netWeight;
+    final v = double.tryParse(s.vom.trim());
+    return n != null && v != null && v > 0;
+  }
+
+  static Map<String, dynamic> _mrgMap(Object? v) => v is Map ? Map<String, dynamic>.from(v) : <String, dynamic>{};
+
+  /// Reads the hub rows for [samples] and merges them. Never throws.
+  /// Returns true if a local sample value changed.
+  Future<bool> _mergeFromHub(List<(FieldDay, FieldSample)> samples) async {
+    final reader = hub;
+    if (reader is! HubSampleReader || samples.isEmpty || !hub.signedIn) return false;
+    final List<Map<String, dynamic>> rows;
+    try {
+      rows = await (reader as HubSampleReader).readSampleRows([for (final x in samples) x.$2.id]).timeout(hubMergeTimeout);
+    } catch (e) {
+      debugPrint('Crete Pro hub merge skipped (offline or hub read failed): $e');
+      return false;
+    }
+    final byKey = <String, Map<String, dynamic>>{};
+    for (final r in rows) {
+      byKey.putIfAbsent('${r['test_key']}', () => r);
+    }
+    var any = false;
+    final stateBefore = jsonEncode(hubMerge);
+    for (final (d, s) in samples) {
+      final r = byKey[s.id];
+      if (r == null) continue; // no matching hub row: nothing to merge
+      try {
+        final before = s.contentHash() + s.hubUnitWeight;
+        _mergeHubRow(d, s, _mrgMap(r['details']));
+        if (s.contentHash() + s.hubUnitWeight != before) any = true;
+      } catch (e) {
+        debugPrint('Crete Pro hub merge skipped for ${s.id}: $e');
+      }
+    }
+    if (!any && jsonEncode(hubMerge) != stateBefore) await save();
+    return any;
+  }
+
+  /// Before a sample is written to the hub: pull Master's edits into it.
+  Future<void> _mergeHubBeforeSend(FieldDay d, FieldSample s) async {
+    if (hub is! HubSampleReader) return;
+    await _mergeFromHub([(d, s)]);
+  }
+
+  Future<void> _pullHubEditsNow() async {
+    if (hub is! HubSampleReader) return;
+    final sent = [for (final x in _allSamples) if (x.$2.sentAt != null || x.$2.hubTouched) x];
+    if (await _mergeFromHub(sent)) {
+      await changed();
+    }
+  }
+
+  /// Pulls Master +20 Pocket Mode edits from the hub into every sample that
+  /// has been sent (app load, refresh). Safe offline: does nothing then.
+  Future<void> pullHubEdits() => _serial(_pullHubEditsNow);
+
 }
 
 /// Sample day rows: "Deck 4K · Truck 31 · 144.2 pcf" / "in progress".

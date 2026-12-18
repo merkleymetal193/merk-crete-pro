@@ -257,11 +257,26 @@ class FieldSample {
   double? get unitWeight {
     final n = netWeight;
     final v = double.tryParse(vom.trim());
-    if (n == null || v == null || v <= 0) return null;
+    if (n == null || v == null || v <= 0) {
+      // ADD (1.0.0+19): no calculated unit weight, but Master +20 Pocket Mode
+      // spoke one onto the hub row: show that one. Never saved in toJson.
+      return hubUnitWeight.isEmpty ? null : double.tryParse(hubUnitWeight);
+    }
     return n / v;
   }
 
-  String get unitWeightText => unitWeight == null ? '' : unitWeight!.toStringAsFixed(1);
+  /// ADD (1.0.0+19): unit weight pulled from the hub (Master Pocket Mode),
+  /// used only while this sample has no calculated unit weight. Kept by the
+  /// store's hub-merge state, not in the sample's own saved json.
+  String hubUnitWeight = '';
+
+  String get unitWeightText {
+    final n = netWeight;
+    final v = double.tryParse(vom.trim());
+    // ADD (1.0.0+19): hub unit weight, as the hub has it, when not calculated.
+    if ((n == null || v == null || v <= 0) && hubUnitWeight.isNotEmpty) return hubUnitWeight;
+    return unitWeight == null ? '' : unitWeight!.toStringAsFixed(1);
+  }
 
   bool get hasAnyData =>
       truck.trim().isNotEmpty ||

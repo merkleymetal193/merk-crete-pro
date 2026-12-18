@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models.dart' show isValidWo, normalizeWo;
+import 'hub_merge.dart'; // ADD (1.0.0+19)
 
 /// Why a send did not go through.
 enum SendFail {
@@ -197,7 +198,7 @@ bool isUnfiledPath(String path) {
   return parts.length >= 4 && parts[1] == 'unfiled';
 }
 
-class SupabaseHubGateway implements HubGateway, HubFileRelink { // 1.0.0+18 r2: + HubFileRelink
+class SupabaseHubGateway implements HubGateway, HubFileRelink, HubSampleReader { // 1.0.0+18 r2: + HubFileRelink; 1.0.0+19: + HubSampleReader
   SupabaseHubGateway({this.client});
   final SupabaseClient? client;
   SupabaseClient get _c => client ?? Supabase.instance.client;
@@ -538,6 +539,36 @@ class SupabaseHubGateway implements HubGateway, HubFileRelink { // 1.0.0+18 r2: 
         await _c.from('uploads').delete().eq('id', r['id'] as String);
       }
       debugPrint('Crete Pro delete files for $sampleId: ${paths.length}');
+    } catch (e) {
+      throw classifyError(e);
+    }
+  }
+
+  /// ADD (1.0.0+19): read-only. This inspector's concrete_sample rows for
+  /// these Crete sample ids (details.test_key), with updated_at.
+  @override
+  Future<List<Map<String, dynamic>>> readSampleRows(List<String> testKeys) async {
+    if (testKeys.isEmpty) return const [];
+    final user = _c.auth.currentUser;
+    if (user == null) throw const SendError(SendFail.signIn);
+    try {
+      final rows = await _c
+          .from('tests')
+          .select('id, details, updated_at')
+          .eq('app', app)
+          .eq('record_type', 'concrete_sample')
+          .eq('inspector_id', user.id)
+          .or([for (final k in testKeys) 'details->>test_key.eq."${k.replaceAll('"', '')}"'].join(','));
+      return [
+        for (final r in rows as List)
+          if (testKeys.contains('${((r as Map)['details'] as Map?)?['test_key'] ?? ''}') &&
+              (r['details'] as Map?)?['schema'] == 'merk_crete_pro_concrete_sample_v1')
+          {
+            'test_key': '${(r['details'] as Map?)?['test_key'] ?? ''}',
+            'details': r['details'] is Map ? Map<String, dynamic>.from(r['details'] as Map) : <String, dynamic>{},
+            'updated_at': r['updated_at']?.toString(),
+          },
+      ];
     } catch (e) {
       throw classifyError(e);
     }
