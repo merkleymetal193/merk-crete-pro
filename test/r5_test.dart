@@ -105,26 +105,8 @@ void main() {
       expect(s.sentPickups, contains('pk1'));
     });
 
-    test('1.0.0+13: from a day linked to a record with a different real WO: held, nothing written', () async {
-      final (s, _, d, hub) = await day([_dispatch]);
-      d.workOrderId = 'wo-x';
-      await s.editDay(d, date: d.date, woNumber: 'WO3-26-00002');
-      final pk = pm.Pickup(id: 'pk1', projectId: 'pp1', title: 'T', workOrder: '', dayId: d.id);
-      final r = await s.sendPickup(pk, proj);
-      expect(r.error?.reason, SendFail.noWorkOrder);
-      expect(hub.tests, isEmpty);
-      expect(s.needsWorkOrder('pickup', 'pk1'), isTrue);
-    });
-
-    test('not from a day, typed real WO not in Master: held the same way', () async {
-      final (g, hub) = await gateway([_dispatch]);
-      final s = FieldStore(hub: g, documentsDir: Directory.systemTemp.createTempSync('crete-r5'), remote: RemoteService(), voice: VoiceEngine());
-      final pk = pm.Pickup(id: 'pk3', projectId: 'pp1', title: 'T', workOrder: 'WO3-26-09999');
-      final r = await s.sendPickup(pk, proj);
-      expect(r.error?.reason, SendFail.noWorkOrder);
-      expect(hub.tests, isEmpty);
-      expect(s.sentPickups, isNot(contains('pk3')));
-    });
+    // 1.0.0+18: two hold tests that were here (linked record not in Master; not from a
+    // day, WO not in Master: held) are replaced (Chris approved) by crete18_test.dart Item 2.
 
     test('a pickup with no WO and no link still goes unlinked, as before', () async {
       final (g, hub) = await gateway([_dispatch]);

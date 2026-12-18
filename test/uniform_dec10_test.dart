@@ -191,7 +191,9 @@ void main() {
     expect(d.workOrderId, isNotNull, reason: '1.0.0+13: the link is kept');
   });
 
-  test('1.0.0+13: a linked record that already has a different real WO stops the send (held, never dropped)', () async {
+  // 1.0.0+18 r2 (BeeBoop under Chris, Dec 16): the hold test that was here is
+  // replaced (approved hold-test edit): a different real WO never holds.
+  test('1.0.0+18 r2: a linked record that already has a different real WO no longer stops the send', () async {
     final hub = FakeHub()..woRecords['wo-3715'] = 'WO3-26-03715';
     final store = testStore(hub: hub);
     final p = FieldProject(id: 'p1', name: 'Prado Dam Spillway', number: '26-0412');
@@ -201,7 +203,9 @@ void main() {
     await store.editDay(d, date: d.date, woNumber: 'WO3-26-03720');
     expect(d.workOrderId, 'wo-3715');
     final r = await store.sendSample(s);
-    expect(r.error?.reason, SendFail.noWorkOrder);
-    expect(hub.writes, isEmpty);
+    expect(r.error, isNull);
+    expect(hub.writes, isNotEmpty);
+    expect(hub.woRecords['wo-3715'], 'WO3-26-03715', reason: 'the record keeps its WO');
+    expect(d.woNumber, 'WO3-26-03720', reason: 'the typed WO stays as typed');
   });
 }

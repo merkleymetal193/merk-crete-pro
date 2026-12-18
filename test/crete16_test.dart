@@ -11,7 +11,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:merk_field/hub/field_hub.dart';
 import 'package:merk_field/models.dart';
 import 'package:merk_field/pickup/from_day.dart';
-import 'package:merk_field/pickup/models.dart' as pm;
 import 'package:merk_field/pickup/store.dart';
 import 'package:merk_field/remote/remote_service.dart';
 import 'package:merk_field/report.dart';
@@ -99,32 +98,34 @@ void main() {
       expect(rows(hub, 'concrete_sample').single['work_order_id'], 'wo-31678');
     });
 
-    test('pictures wait for the Master record (no project folder yet), then go with the link', () async {
+    // 1.0.0+18 r2 (Chris, Dec 16: "leave nothing"; hub unfiled folder): the
+    // picture-hold test that was here is replaced (approved hold-test edit).
+    test('1.0.0+18 r2: pictures go now to the unfiled folder, then move to the project folder with the link (same row)', () async {
       final (s, _, d, x, hub, dir) = await setup([]);
       File.fromUri(dir.uri.resolve('t.jpg')).writeAsBytesSync([1, 2, 3]);
       x.photos.add(FieldPhoto(id: 'ph1', kind: 'truck_ticket', path: 't.jpg', name: 't.jpg'));
       expect((await s.sendSample(x)).error, isNull);
-      expect(hub.uploads, isEmpty);
+      expect(hub.uploads.keys.single, startsWith('co-1/unfiled/'));
       hub.workOrders = [Map<String, dynamic>.of(_wo)];
       await s.retryOutbox(now: DateTime.now().add(const Duration(minutes: 2)));
       expect(hub.uploads, hasLength(1));
+      expect(hub.uploads.keys.single, isNot(contains('/unfiled/')));
       expect(rows(hub, 'concrete_sample').single['work_order_id'], 'wo-31678');
     });
 
-    test('unchanged: a linked record that already has a different real WO still stops the send', () async {
+    // 1.0.0+18 r2 (BeeBoop under Chris, Dec 16): the hold test that was here
+    // is replaced (approved hold-test edit): a different real WO never holds.
+    test('1.0.0+18 r2: a linked record that already has a different real WO no longer stops the send', () async {
       final (s, _, d, x, hub, _) = await setup([_other], typed: 'WO1-26-31678');
       d.workOrderId = 'wo-other';
       final r = await s.sendSample(x);
-      expect(r.error?.reason, SendFail.noWorkOrder);
-      expect(rows(hub, 'concrete_sample'), isEmpty);
+      expect(r.error, isNull);
+      expect(rows(hub, 'concrete_sample').single['work_order_id'], 'wo-other');
+      expect(d.woNumber, 'WO1-26-31678', reason: 'data kept as is');
     });
 
-    test('unchanged (out of this build): a pickup naming a real WO not in Master is still held', () async {
-      final (s, _, _, _, hub, _) = await setup([]);
-      final r = await s.sendPickup(pm.Pickup(id: 'pk9', projectId: 'pp1', title: 'T', workOrder: 'WO1-26-31678'), pm.Project(id: 'pp1', name: 'SR 57-60'));
-      expect(r.error?.reason, SendFail.noWorkOrder);
-      expect(rows(hub, 'pickup_request'), isEmpty);
-    });
+    // 1.0.0+18: the pickup-hold test that was here is replaced (Chris approved) by
+    // crete18_test.dart Item 2: a pickup naming a real WO not in Master is sent now.
   });
 
   group('Fix 2: cast date follows the actual cast time (real Dec 11 values)', () {
@@ -148,12 +149,11 @@ void main() {
       expect(sampleReviewDetails(project: proj, day: day, s: s1())['times']['Specimens cast'], '11:35 PM');
     });
 
-    test('sample 3 (cast never stamped): a cast date from Sampled, 12/12/26, everywhere', () {
-      expect(effectiveInfo(s3(), 'date_cast', day: day), '12/12/26');
+    test('sample 3 (cast never stamped): cast date blank everywhere', () {
+      expect(effectiveInfo(s3(), 'date_cast', day: day), '');
       final h = sampleHubDetails(project: proj, day: day, s: s3());
-      expect(h['times']['cast'], isNotNull);
-      expect(h['times']['cast'], startsWith('2026-12-12T05:31'));
-      expect(sampleReviewDetails(project: proj, day: day, s: s3())['times']['Specimens cast'], '5:31 AM');
+      expect(h['times']['cast'], isNull);
+      expect(sampleReviewDetails(project: proj, day: day, s: s3())['times']['Specimens cast'], '');
     });
 
     test('a normal cast a few minutes after sampling is left exactly as stamped', () {
@@ -173,7 +173,7 @@ void main() {
         ..times[TruckTime.cast] = DateTime(2026, 12, 11, 0, 30);
       expect(effectiveCastAt(s), DateTime(2026, 12, 12, 0, 30));
     });
-    test('the pickup made from the day carries the same cast times (S1 12/11 11:35 PM, S3 Sampled)', () async {
+    test('the pickup made from the day carries the same cast times (S1 12/11 11:35 PM, S3 blank)', () async {
       final pickups = PickupStore(documentsDir: Directory.systemTemp.createTempSync('crete16pk'));
       await pickups.load();
       final d = FieldDay(id: 'd11', date: DateTime(2026, 12, 11));
@@ -181,7 +181,7 @@ void main() {
       d.samples.addAll([a, b]);
       final pk = await pickupFromDay(pickups, proj, d, [a, b]);
       expect(pk.samples[0].castAt, DateTime(2026, 12, 11, 23, 35));
-      expect(pk.samples[1].castAt, DateTime(2026, 12, 12, 5, 31, 50, 175, 348));
+      expect(pk.samples[1].castAt, isNull);
     });
   });
 }

@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'hub/field_hub.dart';
+import 'pickup/from_day.dart' show refreshPickupCasts;
 import 'pickup/hooks.dart';
 import 'pickup/models.dart' as pk;
 import 'pickup/store.dart';
@@ -48,6 +50,13 @@ void wirePickups(FieldStore store, PickupStore pickups, {Widget Function(pk.Pick
       return null;
     }
   };
+  // 1.0.0+18 (Chris, Dec 16 8:48 AM): a pickup saved earlier from a day
+  // carries each test's own actual cast date and time.
+  for (final p in [...pickups.pickups]) {
+    if (p.dayId.isEmpty || p.isDeleted) continue;
+    final d = store.findDay(p.dayId)?.day;
+    if (d != null && refreshPickupCasts(p, d)) unawaited(pickups.updatePickup(p));
+  }
   pickupHooks.routeImage = (p) async {
     try {
       final dir = docs ?? await getApplicationDocumentsDirectory();

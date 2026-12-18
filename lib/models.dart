@@ -534,12 +534,13 @@ String woShown(String wo, [String projectNumber = '']) => isValidWo(wo) ? normal
 /// 1.0.0+16: the cast date/time every output uses. Specimens are cast a few
 /// minutes after the sample is taken, so a cast time typed across midnight
 /// (the Edit time Date box keeps the old stamp's date) is moved by whole days
-/// to the date that puts it within 12 hours of Sampled. No cast stamp: the
-/// Sampled time (same fallback the Test Info date and the pickup already use).
+/// to the date that puts it within 12 hours of Sampled. 1.0.0+18 (Chris,
+/// Dec 16 8:44 AM, "If it's blank you don't alter"): no cast stamp = blank,
+/// never filled with the Sampled time.
 DateTime? effectiveCastAt(FieldSample s) {
   final cast = s.times[TruckTime.cast];
   final sampled = s.times[TruckTime.sampled];
-  if (cast == null) return sampled;
+  if (cast == null) return null;
   if (sampled == null) return cast;
   var c = cast;
   while (c.difference(sampled) > const Duration(hours: 12)) {

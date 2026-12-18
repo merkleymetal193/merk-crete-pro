@@ -15,6 +15,25 @@ class HttpFakeHub {
   /// Files taken off storage (Edit Date clean-up).
   final removed = <String>[];
 
+  /// 1.0.0+18 r2: Storage moves done, as 'old -> new' (hub unfiled relink).
+  final moves = <String>[];
+
+  /// 1.0.0+18 r2: every uploads-row update fails once (app stops between
+  /// the move and the row update).
+  bool failRowUpdateOnce = false;
+  // 1.0.0+18 r5 (BeeBoop r4 GR-10 probe switch): while set, every uploads-row PATCH gets this answer.
+  (Map<String, dynamic>, int)? rowUpdateFail;
+  // 1.0.0+18 r5 (BeeBoop r4 GR-10 probe switch): while true, uploads-row POST (upsert) gets 403 42501.
+  bool rowWriteFail = false;
+
+  /// 1.0.0+18 r3: file uploads whose path contains one of these are refused
+  /// like the hub's row policy does (403 in the body).
+  final refuseUpload = <String>{};
+
+  /// 1.0.0+18 r4 F6: Storage answers file uploads and moves like an expired
+  /// login: 400 with error InvalidJWT and this message (null = off).
+  String? storageJwt;
+
   /// Make every uploads-row delete fail (clean-up order test).
   bool failRowDelete = false;
 
@@ -110,8 +129,31 @@ class HttpFakeHub {
         for (final x in names) {'name': x},
       ]);
     }
-    if (path.startsWith('/storage/v1/object/uploads/')) {
+    // 1.0.0+18 r2: Storage move and signed URL, answered like the hub
+    // (errors as HTTP 400 with the code in the body).
+    if (path == '/storage/v1/object/move' && r.method == 'POST') {
+      if (storageJwt != null) return _json({'statusCode': '400', 'error': 'InvalidJWT', 'message': storageJwt}, 400); // 1.0.0+18 r4 F6
       if (_dead) return _json({'statusCode': '403', 'error': 'Unauthorized', 'message': 'jwt expired'}, 400);
+      final b = jsonDecode(r.body) as Map;
+      final from = b['sourceKey'] as String, to = b['destinationKey'] as String;
+      if (!storage.contains(from)) return _json({'statusCode': '404', 'error': 'not_found', 'message': 'Object not found'}, 400);
+      if (storage.contains(to)) return _json({'statusCode': '409', 'error': 'Duplicate', 'message': 'The resource already exists'}, 400);
+      storage
+        ..remove(from)
+        ..add(to);
+      moves.add('$from -> $to');
+      return _json({'message': 'Successfully moved'});
+    }
+    if (path.startsWith('/storage/v1/object/sign/uploads/') && r.method == 'POST') {
+      final name = path.substring('/storage/v1/object/sign/uploads/'.length);
+      if (!storage.contains(name)) return _json({'statusCode': '404', 'error': 'not_found', 'message': 'Object not found'}, 400);
+      return _json({'signedURL': '/object/sign/uploads/$name?token=t'});
+    }
+    if (path.startsWith('/storage/v1/object/uploads/')) {
+      if (storageJwt != null && r.method != 'DELETE') return _json({'statusCode': '400', 'error': 'InvalidJWT', 'message': storageJwt}, 400); // 1.0.0+18 r4 F6
+      if (_dead) return _json({'statusCode': '403', 'error': 'Unauthorized', 'message': 'jwt expired'}, 400);
+      // 1.0.0+18 r3: a refused file (F4 tests).
+      if (refuseUpload.any(path.contains)) return _json({'statusCode': '403', 'error': 'Unauthorized', 'message': 'new row violates row-level security policy'}, 400);
       storage.add(path.substring('/storage/v1/object/uploads/'.length));
       return _json({'Key': path, 'Id': 'x'});
     }
@@ -169,6 +211,31 @@ class HttpFakeHub {
               if (had && !blockRowDelete) {'storage_path': key},
             ]);
           }
+          if (r.method == 'GET' && (q['storage_path'] ?? '').startsWith('eq.')) {
+            // 1.0.0+18 r3 F2: the relink's check for a row at the new path.
+            final key = q['storage_path']!.replaceFirst('eq.', '');
+            return _json([
+              if (uploads.containsKey(key)) {'id': 'up-$key'},
+            ]);
+          }
+          if (r.method == 'PATCH') {
+            // 1.0.0+18 r2: relink step 2, the same row updated by storage_path.
+            if (failRowUpdateOnce) {
+              failRowUpdateOnce = false;
+              return _json({'message': 'nope'}, 500);
+            }
+            if (rowUpdateFail != null) return _json(rowUpdateFail!.$1, rowUpdateFail!.$2); // 1.0.0+18 r5 test switch
+            final key = (q['storage_path'] ?? '').replaceFirst('eq.', '');
+            final row = uploads.remove(key);
+            if (row == null) return _json([]);
+            final b = Map<String, dynamic>.from(jsonDecode(r.body) as Map);
+            final next = {...row, ...b};
+            uploads[next['storage_path'] as String] = next;
+            return _json([
+              {'id': 'up-${next['storage_path']}'},
+            ]);
+          }
+          if (rowWriteFail) return _json({'code': '42501', 'message': 'new row violates row-level security policy for table "uploads"', 'details': null, 'hint': null}, 403); // 1.0.0+18 r5 test switch
           final b = jsonDecode(r.body) as Map<String, dynamic>;
           uploads[b['storage_path'] as String] = b;
           return http.Response('', 201);

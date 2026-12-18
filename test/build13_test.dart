@@ -10,7 +10,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:merk_field/hub/field_hub.dart';
 import 'package:merk_field/models.dart';
 import 'package:merk_field/pickup/hooks.dart';
 import 'package:merk_field/pickup/models.dart' as pm;
@@ -30,12 +29,7 @@ import 'support.dart';
 /// Pictures for review are written only when MERK_SHOTS_OUT is set.
 String? get _shotsOut => Platform.environment['MERK_SHOTS_OUT'];
 
-Future<FieldSample> _sample(FieldStore store, FieldDay d, String truck) async {
-  final s = await store.addSample(d);
-  s.truck = truck;
-  await store.changed();
-  return s;
-}
+// 1.0.0+18: _sample() was used only by the replaced Waiting-on-project hold tests.
 
 class _FakeGeo extends GeolocatorPlatform {
   _FakeGeo(this.accuracy);
@@ -81,63 +75,10 @@ void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   group('Fix 2: Waiting on project', () {
-    Future<(FieldStore, FakeHub, FieldProject, FieldDay)> waiting() async {
-      final hub = FakeHub();
-      final store = testStore(hub: hub);
-      final p = await store.addProject(name: 'Grand Ave night pour');
-      final d = await store.addDay(p, date: DateTime(2026, 12, 11));
-      return (store, hub, p, d);
-    }
-
-    test('no project number: samples, notes and the pickup queue; nothing goes to the hub', () async {
-      final (store, hub, p, d) = await waiting();
-      expect(waitingOnProject(p, d), isTrue);
-      final s1 = await _sample(store, d, '21');
-      final r1 = await store.sendSample(s1);
-      expect(r1.queued, 1);
-      expect(r1.error?.detail, waitingOnProjectDetail);
-      expect(sendBanner(r1), waitingOnProjectMessage);
-      await _sample(store, d, '22');
-      d.notes = 'Night pour, east lane.';
-      final r2 = await store.sendDay(d);
-      expect(r2.queued, 2);
-      final pk = pm.Pickup(id: 'pk1', projectId: 'pp1', title: 'Pickup 1', dayId: d.id);
-      final r3 = await store.sendPickup(pk, pm.Project(id: 'pp1', name: 'Grand Ave night pour'));
-      expect(r3.queued, 1);
-      expect(store.outbox.map((o) => o.kind).toSet(), {'sample', 'daynotes', 'pickup'});
-      expect(store.outbox.every((o) => o.lastError == waitingOnProjectDetail), isTrue);
-      expect(await store.retryOutbox(), 0, reason: 'still waiting');
-      expect(hub.writes, isEmpty);
-      expect(waitingProjectLine(store, p), 'Waiting on project · 12/11/26 · 2 samples');
-    });
-
-    test('project number typed in the Project box, matched in Master: the day links and the queue sends', () async {
-      final (store, hub, p, d) = await waiting();
-      final s = await _sample(store, d, '21');
-      d.notes = 'n';
-      await store.sendDay(d);
-      await store.enterProjectNumber(p, d, number: '260347.3');
-      expect(p.number, '260347.3');
-      expect(waitingOnProject(p, d), isFalse);
-      expect(waitingProjectLine(store, p), isNull);
-      await store.fillDayFromMaster(p, d, workOrderId: 'wo-9', woNumber: 'WO3-26-03715', hubProjectId: 'hub-p');
-      expect(await store.retryOutbox(), 2);
-      expect(hub.count('concrete_sample'), 1);
-      expect(hub.count('field_day_notes'), 1);
-      expect(s.sentAt, isNotNull);
-      expect(store.outbox, isEmpty);
-    });
-
-    test('Pick from Master in the Project box: number and link from the work order, the queue sends', () async {
-      final (store, hub, p, d) = await waiting();
-      await store.sendSample(await _sample(store, d, '21'));
-      await store.enterProjectNumber(p, d, number: '26-0412', hubProjectId: 'hub-prado', workOrderId: 'wo-3715', woNumber: 'WO3-26-03715', contractor: 'Ortiz Concrete');
-      expect(d.workOrderId, 'wo-3715');
-      expect(d.woNumber, 'WO3-26-03715');
-      expect(p.hubProjectId, 'hub-prado');
-      expect(await store.retryOutbox(), 1);
-      expect(hub.count('concrete_sample'), 1);
-    });
+    // 1.0.0+18: the three hold tests that were here (no project number: everything
+    // queues; project number typed / Pick from Master: the queue sends) locked in the
+    // Waiting-on-project send hold, which Chris removed (Dec 16). Replaced, as he
+    // approved, by the no-hold tests in crete18_test.dart (Item 1 group).
 
     test('a project with a number is never Waiting on project (unchanged)', () async {
       final store = testStore();

@@ -263,7 +263,7 @@ class _SampleScreenState extends State<SampleScreen> {
   // ---------- timeline ----------
 
   Future<void> _editTime(TruckTime t) async {
-    final r = await editTimeDialog(context, label: t.label, initial: s.times[t], day: day.date);
+    final r = await editTimeDialog(context, label: t.label, initial: t == TruckTime.cast ? effectiveCastAt(s) : s.times[t], day: day.date); // 1.0.0+18: cast on its real day
     if (r == null) return;
     s.times[t] = r.value;
     await store.changed();
@@ -346,7 +346,9 @@ class _SampleScreenState extends State<SampleScreen> {
   }
 
   Widget _tile(TruckTime t) {
-    final at = s.times[t];
+    // 1.0.0+18 (Chris, Dec 16 8:46 AM): the cast shows on the calendar day it
+    // happened (same date every output uses), not the date it was saved with.
+    final at = t == TruckTime.cast ? effectiveCastAt(s) : s.times[t];
     final on = at != null;
     return Material(
       color: on ? MerkColors.stamped : MerkColors.tileBlue,

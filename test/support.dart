@@ -31,7 +31,8 @@ class FakeHub implements HubGateway {
     // Pending one takes the typed WO.
     final rec = workOrderId == null ? null : woRecords[workOrderId];
     if (rec != null && isValidWo(woNumber)) {
-      if (isValidWo(rec) && normalizeWo(rec) != normalizeWo(woNumber)) throw const SendError(SendFail.noWorkOrder);
+      // 1.0.0+18 r2: like the gateway, a different real WO no longer stops
+      // the send (the record keeps its WO).
       if (!isValidWo(rec)) woRecords[workOrderId!] = normalizeWo(woNumber);
     }
     return const HubTarget(companyId: 'co', userId: 'me', projectId: 'proj-1', workOrderId: 'wo-1');

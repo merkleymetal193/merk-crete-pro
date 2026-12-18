@@ -105,34 +105,8 @@ void main() {
     expect(s.outbox, isEmpty);
   });
 
-  test('one WO missing from Master: that part is held ("Needs a Master work order") while the other sends; retry has no duplicates', () async {
-    final (s, _, hub, pk) = await setup([_a], ['WO3-26-03715', 'WO3-26-03716', 'WO3-26-03715']);
-    final r = await s.sendPickup(pk, proj);
-    expect(r.error?.reason, SendFail.noWorkOrder);
-    expect(rows(hub).length, 1);
-    expect(rows(hub).single['work_order_id'], 'wo-a');
-    expect(ids(rows(hub).single), ['s0', 's2']);
-    expect(s.outbox.where((o) => o.kind == 'pickup').length, 1);
-    expect(s.outbox.single.lastError, SendFail.noWorkOrder.name);
-    expect(s.sentPickups, isNot(contains('pk1')));
-    expect(hub.uploads.length, 1);
-    // Still not in Master: retrying changes nothing.
-    await s.retryOutbox(now: DateTime.now().add(const Duration(hours: 1)));
-    expect(rows(hub).length, 1);
-    // It shows up in Master: one retry sends it.
-    hub.workOrders = [_a, _b];
-    await s.retryOutbox(now: DateTime.now().add(const Duration(hours: 2)));
-    expect(rows(hub).length, 2);
-    expect(byWo(hub, 'WO3-26-03716')['work_order_id'], 'wo-b');
-    expect(ids(byWo(hub, 'WO3-26-03716')), ['s1']);
-    expect(s.outbox, isEmpty);
-    expect(s.sentPickups, contains('pk1'));
-    // More retries and a resend make no duplicates.
-    await s.retryOutbox(now: DateTime.now().add(const Duration(hours: 3)));
-    await s.sendPickup(pk, proj);
-    expect(rows(hub).length, 2);
-    expect(hub.uploads.length, 2);
-  });
+  // 1.0.0+18: the hold test that was here (one WO missing from Master: that part is
+  // held) is replaced (Chris approved) by crete18_test.dart Item 2 (r7 replacement).
 
   test('zero form: Master stores W03-… for a WO3-… typed on the samples', () async {
     final (s, _, hub, pk) = await setup([

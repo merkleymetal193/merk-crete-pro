@@ -48,9 +48,11 @@ void main() {
       expect(hub.woWrites, ['wo-d=WO3-26-09999']);
     });
 
-    test('linked record already has a different real WO: stopped (Needs a Master work order), nothing written', () async {
+    // 1.0.0+18 r2 (BeeBoop under Chris, Dec 16): the hold test that was here
+    // is replaced (approved hold-test edit): a different real WO never holds.
+    test('linked record already has a different real WO: 1.0.0+18 r2 not held, sent to the linked record, nothing written', () async {
       final (g, hub) = await gateway([_row3715, _row9999]);
-      await expectLater(g.resolve(workOrderId: 'wo-3715', woNumber: 'WO3-26-09999'), throwsA(isA<SendError>().having((e) => e.reason, 'reason', SendFail.noWorkOrder)));
+      expect((await g.resolve(workOrderId: 'wo-3715', woNumber: 'WO3-26-09999')).workOrderId, 'wo-3715');
       expect(hub.woWrites, isEmpty);
     });
 

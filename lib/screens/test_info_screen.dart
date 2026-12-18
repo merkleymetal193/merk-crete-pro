@@ -47,7 +47,7 @@ class _TestInfoScreenState extends State<TestInfoScreen> {
         initial = s.times[TruckTime.sampled];
         label = 'Sampled';
       default:
-        initial = s.times[TruckTime.cast];
+        initial = effectiveCastAt(s); // 1.0.0+18: cast on the calendar day it happened
         label = 'Specimens cast';
     }
     final r = await editTimeDialog(context, label: label, initial: initial, day: d.date);

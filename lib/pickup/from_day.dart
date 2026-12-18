@@ -16,7 +16,11 @@ Future<pk.Pickup> pickupFromDay(PickupStore pickups, FieldProject project, Field
     // (the pickup screen may have added a blank line to it) instead of
     // making another empty one.
     if (tests.isEmpty && p.dayId == day.id && !p.isDeleted && p.samples.every((s) => s.testId.isEmpty)) return p;
-    if (p.dayId == day.id && !p.isDeleted && p.samples.length == ids.length && p.samples.every((s) => ids.contains(s.testId))) return p;
+    if (p.dayId == day.id && !p.isDeleted && p.samples.length == ids.length && p.samples.every((s) => ids.contains(s.testId))) {
+      // 1.0.0+18: a pickup made before carries each test's own actual cast.
+      if (refreshPickupCasts(p, day)) await pickups.updatePickup(p);
+      return p;
+    }
   }
   final pj = _pickupProject(pickups, project) ?? await pickups.addProject(name: project.displayName, number: project.number);
   final pickup = await pickups.addPickup(pj);
@@ -42,6 +46,32 @@ Future<pk.Pickup> pickupFromDay(PickupStore pickups, FieldProject project, Field
   }
   await pickups.updatePickup(pickup);
   return pickup;
+}
+
+/// 1.0.0+18 (Chris, Dec 16 8:48 AM: "just write the details ... We don't
+/// police just report"): each pickup line made from a test carries that
+/// test's own actual cast date and time (effectiveCastAt: the calendar day it
+/// happened; blank when the test has no Specimens cast). Only a line that
+/// still holds what the app copied (the saved cast stamp, or the Sampled time
+/// an older build put there when the cast was blank) is changed; a blank line
+/// or a cast time typed on the pickup is left as it is. True when a line
+/// changed.
+bool refreshPickupCasts(pk.Pickup pickup, FieldDay day) {
+  var changed = false;
+  for (final line in pickup.samples) {
+    final c = line.castAt;
+    if (c == null || line.testId.isEmpty) continue;
+    final t = day.samples.where((x) => x.id == line.testId).firstOrNull;
+    if (t == null) continue;
+    final actual = effectiveCastAt(t);
+    if (c == actual) continue;
+    final stamp = t.times[TruckTime.cast];
+    final copied = c == stamp || c == t.times[TruckTime.sampled];
+    if (!copied) continue;
+    line.castAt = actual;
+    changed = true;
+  }
+  return changed;
 }
 
 /// The typed WO(s) the chosen tests go under; empty (Pending) when none yet.

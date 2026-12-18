@@ -67,6 +67,12 @@ SendError classifyError(Object e) {
   if (e is AuthException || t.contains('jwt expired') || t.contains('invalid jwt') || t.contains('not authenticated') || t.contains('sign_in')) {
     return SendError(SendFail.signIn, '$e');
   }
+  // 1.0.0+18 r4 F6: Storage answers an expired login with 400 InvalidJWT in
+  // several wordings ('"exp" claim timestamp check failed', 'Invalid Compact
+  // JWS', ...). Signed out, so it is retried after sign-in, never refused.
+  if (e is StorageException && ((e.error ?? '').toLowerCase() == 'invalidjwt' || t.contains('invalidjwt') || t.contains('exp" claim'))) {
+    return SendError(SendFail.signIn, '$e');
+  }
   final status = httpStatusOf(e);
   if (status != null) {
     if (status == 401) return SendError(SendFail.signIn, '$e');
@@ -170,7 +176,28 @@ abstract class HubGateway {
   Future<void> deleteSampleFiles(String sampleId);
 }
 
-class SupabaseHubGateway implements HubGateway {
+/// 1.0.0+18 r2 (hub unfiled folder, migration 17, RELINK_DESIGN 3.1-3.3): a
+/// file sent with no project sits at {company_id}/unfiled/{uid}/{file_name};
+/// once the project is known it is moved to the project folder and its same
+/// uploads row is updated in place (never a second row).
+abstract class HubFileRelink {
+  /// Moves the unfiled file at [oldPath] into [target]'s project folder and
+  /// updates its uploads row by storage_path. Returns the new storage path,
+  /// or null when the file is on neither path (send it again). Safe to repeat.
+  Future<String?> relinkFile(HubTarget target, String oldPath);
+
+  /// Uploads [file] at exactly [path] (a path [relinkFile] returned) and
+  /// upserts its row on storage_path.
+  Future<String> uploadAt(HubTarget target, String path, HubFile file);
+}
+
+/// 1.0.0+18 r2: a storage path in the hub unfiled folder.
+bool isUnfiledPath(String path) {
+  final parts = path.split('/');
+  return parts.length >= 4 && parts[1] == 'unfiled';
+}
+
+class SupabaseHubGateway implements HubGateway, HubFileRelink { // 1.0.0+18 r2: + HubFileRelink
   SupabaseHubGateway({this.client});
   final SupabaseClient? client;
   SupabaseClient get _c => client ?? Supabase.instance.client;
@@ -207,12 +234,15 @@ class SupabaseHubGateway implements HubGateway {
         if (wo != null && isValidWo(typed)) {
           final current = (wo['wo_number'] ?? '').toString();
           if (isValidWo(current)) {
-            if (normalizeWo(current) != typed) throw const SendError(SendFail.noWorkOrder, 'linked record has a different WO');
-          } else {
-            // 1.0.0+13: a typed WO already on a different Master record is
-            // never written onto this one; the send is held (same as a
-            // linked record with a different real WO).
-            if (await _onOtherRecord(companyId, typed, workOrderId)) throw const SendError(SendFail.noWorkOrder, woOnOtherRecordDetail);
+            // 1.0.0+18 r2 (BeeBoop under Chris: a missing, unmatched or
+            // rejected WO never holds a send): a linked record with a
+            // different real WO no longer holds; the send goes to the linked
+            // record and nothing is written onto it.
+          } else if (!await _onOtherRecord(companyId, typed, workOrderId)) {
+            // 1.0.0+18 r2: a typed WO already on another Master record no
+            // longer holds the send. It is still not written onto this
+            // Pending record (data kept as is); the send goes to the linked
+            // record.
             try {
               final done = await _c.from('work_orders').update({'wo_number': typed}).eq('id', workOrderId).select('id, project_id, wo_number');
               if (done.isNotEmpty) wo = Map<String, dynamic>.from(done.first);
@@ -232,11 +262,11 @@ class SupabaseHubGateway implements HubGateway {
             : await _c.from('work_orders').select('id, project_id, wo_number').eq('company_id', companyId).eq('wo_number', woNumber.trim()).order('created_at', ascending: true).order('id', ascending: true).limit(1).maybeSingle();
       }
       if (wo == null) {
-        // r5: a pickup that names a real WO not in Master is held, not sent unlinked.
         // 1.0.0+16 (Chris, Dec 15 8:24 PM): a sample or day-notes send is never
         // held for a missing or unmatched Master WO. It goes now without a
         // link; when the WO is filled in later it goes again, linked.
-        if (!requireWorkOrder && isValidWo(woNumber)) throw const SendError(SendFail.noWorkOrder);
+        // 1.0.0+18 (Chris, Dec 16): a pickup is not held either (the r5 pickup
+        // hold is gone); it goes now and links when Master has the WO.
         return HubTarget(companyId: companyId, userId: user.id);
       }
       return HubTarget(companyId: companyId, userId: user.id, projectId: wo['project_id'] as String?, workOrderId: wo['id'] as String?);
@@ -305,15 +335,28 @@ class SupabaseHubGateway implements HubGateway {
 
   @override
   Future<String> uploadFile(HubTarget t, String name, HubFile file) async {
-    if (t.projectId == null) throw const SendError(SendFail.noWorkOrder);
+    // 1.0.0+18 r2 (Chris, Dec 16: "leave nothing"; hub unfiled folder,
+    // migration 17): no project = the inspector's own unfiled folder, row
+    // with no project and no work order. A project = the project folder, as
+    // before.
     final safe = name.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-    final path = '${t.companyId}/${t.projectId}/$safe';
+    final path = t.projectId == null ? '${t.companyId}/unfiled/${t.userId}/$safe' : '${t.companyId}/${t.projectId}/$safe';
+    return uploadAt(t, path, file);
+  }
+
+  /// 1.0.0+18 r2: the upload itself, at an exact path (unchanged steps).
+  @override
+  Future<String> uploadAt(HubTarget t, String path, HubFile file) async {
+    final safe = path.split('/').last;
+    final unfiled = t.projectId == null;
     try {
       await _c.storage.from('uploads').uploadBinary(path, file.bytes, fileOptions: FileOptions(contentType: file.mime, upsert: true));
       await _c.from('uploads').upsert({
         'company_id': t.companyId,
         'project_id': t.projectId,
-        'work_order_id': t.workOrderId,
+        'work_order_id': unfiled ? null : t.workOrderId,
+        // uploaded_by: the hub guard wants the path uid = uploaded_by; the
+        // app already sends its own uid.
         'uploaded_by': t.userId,
         'storage_path': path,
         'file_name': safe,
@@ -324,6 +367,82 @@ class SupabaseHubGateway implements HubGateway {
       return path;
     } catch (e) {
       throw classifyError(e);
+    }
+  }
+
+  /// 1.0.0+18 r2 (RELINK_DESIGN 3.3): step 1 move the file, step 2 update
+  /// the same row by storage_path. Never inserts a row.
+  @override
+  Future<String?> relinkFile(HubTarget t, String oldPath) async {
+    if (t.projectId == null || !isUnfiledPath(oldPath)) return oldPath;
+    final parts = oldPath.split('/');
+    final name = parts.sublist(3).join('/');
+    var newPath = '${parts[0]}/${t.projectId}/$name';
+    final bucket = _c.storage.from('uploads');
+    try {
+      try {
+        await bucket.move(oldPath, newPath);
+      } on StorageException catch (e) {
+        if (_isDuplicate(e)) {
+          // A different file already has this name in the project folder:
+          // never overwrite or delete either one.
+          newPath = '${parts[0]}/${t.projectId}/unfiled-${parts[2]}/$name';
+          debugPrint('Crete Pro relink $oldPath: project path taken (409), moved to alt path $newPath'); // 1.0.0+18 r3 F1
+          try {
+            await bucket.move(oldPath, newPath);
+          } on StorageException catch (e2) {
+            if (!_isNotFound(e2) || !await _exists(newPath)) {
+              if (_isNotFound(e2)) return null;
+              rethrow;
+            }
+          }
+        } else if (_isNotFound(e)) {
+          // Moved on an earlier try? Then only the row is left to update.
+          // 1.0.0+18 r3 F3: the inspector's own alt path first (it carries
+          // the uid, so a file there is ours), then the project path (which
+          // may hold someone else's file of the same name).
+          final alt = '${parts[0]}/${t.projectId}/unfiled-${parts[2]}/$name';
+          if (await _exists(alt)) {
+            newPath = alt;
+          } else if (!await _exists(newPath)) {
+            debugPrint('Crete Pro relink $oldPath: source gone (404), on neither path; sent again'); // 1.0.0+18 r3 F1
+            return null;
+          }
+          debugPrint('Crete Pro relink $oldPath: source gone (404), already at $newPath'); // 1.0.0+18 r3 F1
+        } else {
+          rethrow;
+        }
+      }
+      final done = await _c.from('uploads').update({'project_id': t.projectId, 'work_order_id': t.workOrderId, 'storage_path': newPath}).eq('storage_path', oldPath).select('id');
+      if ((done as List).isEmpty) {
+        // 1.0.0+18 r3 F2 (RELINK_DESIGN 3.3 step 2): confirm the row is at the
+        // new path. None: log it and stop here, so nothing upserts (inserts)
+        // a row there; the phone keeps its copy and its unfiled record.
+        final there = await _c.from('uploads').select('id').eq('storage_path', newPath);
+        if ((there as List).isEmpty) {
+          debugPrint('Crete Pro relink $oldPath: no uploads row at $newPath; not filed, no row added'); // 1.0.0+18 r3 F2
+          throw SendError(SendFail.refused, 'relink: no uploads row at $newPath');
+        }
+        // Already relinked on an earlier try (row at the new path), or not
+        // this inspector's row: nothing more to do either way.
+        debugPrint('Crete Pro relink $oldPath: row not updated (already moved or not mine)');
+      }
+      return newPath;
+    } catch (e) {
+      throw classifyError(e);
+    }
+  }
+
+  static bool _isNotFound(StorageException e) => e.statusCode == '404' || e.message.toLowerCase().contains('not found');
+  static bool _isDuplicate(StorageException e) => e.statusCode == '409' || e.message.toLowerCase().contains('already exists') || e.message.toLowerCase().contains('duplicate');
+
+  Future<bool> _exists(String path) async {
+    try {
+      await _c.storage.from('uploads').createSignedUrl(path, 60);
+      return true;
+    } on StorageException catch (e) {
+      if (_isNotFound(e)) return false;
+      rethrow;
     }
   }
 

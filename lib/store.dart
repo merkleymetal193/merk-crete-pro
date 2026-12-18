@@ -10,6 +10,7 @@ import 'remote/remote_service.dart';
 import 'hub/field_hub.dart';
 import 'models.dart';
 import 'pickup/hooks.dart';
+import 'pickup/from_day.dart' show refreshPickupCasts;
 import 'pickup/models.dart' as pk;
 import 'pickup/report.dart' as pkr;
 import 'pickup/share_out.dart' show combinedPickupMap, renderMapCard;
@@ -124,6 +125,12 @@ class FieldStore extends ChangeNotifier {
             for (final e in pgone.entries) '${e.key}': [for (final x in (e.value as List)) Map<String, dynamic>.from(x as Map)],
           };
         }
+        // 1.0.0+18 r2: files waiting in the hub unfiled folder.
+        final uf = j['unfiledFiles'];
+        if (uf is Map) unfiledFiles = {for (final e in uf.entries) '${e.key}': '${e.value}'};
+        // 1.0.0+18 r3 F4: files the hub refused (logged once, not retried).
+        final rf = j['refusedFiles'];
+        if (rf is List) refusedFiles = {for (final x in rf) '$x'};
         final pr = j['pickupRoutes'];
         if (pr is Map) {
           pickupRoutes = {
@@ -164,6 +171,8 @@ class FieldStore extends ChangeNotifier {
         if (pickupLinks.isNotEmpty) 'pickupLinks': pickupLinks,
         if (deleteDays.isNotEmpty) 'deleteDays': deleteDays,
         if (pickupRemoved.isNotEmpty) 'pickupRemoved': pickupRemoved,
+        if (unfiledFiles.isNotEmpty) 'unfiledFiles': unfiledFiles, // 1.0.0+18 r2
+        if (refusedFiles.isNotEmpty) 'refusedFiles': refusedFiles.toList(), // 1.0.0+18 r3 F4
       }),
     );
   }
@@ -263,7 +272,7 @@ class FieldStore extends ChangeNotifier {
   /// [copyLoadInfo] false: a fully blank sample (New Sample tile, "Copy load
   /// info?" answered No). True (default): today's carry-over, unchanged.
   Future<FieldSample> addSample(FieldDay d, {bool copyLoadInfo = true}) async {
-    final s = FieldSample(id: newFieldId(), number: d.nextSampleNumber);
+    final s = FieldSample(id: newFieldId(), number: nextNumber(d)); // 1.0.0+18: across the job + date, highest + 1
     d.lastSampleNumber = s.number;
     // Carry over the things that stay the same all day.
     final prev = !copyLoadInfo || d.samples.isEmpty ? null : (d.samples.toList()..sort((a, b) => b.number.compareTo(a.number))).first;
@@ -334,6 +343,10 @@ class FieldStore extends ChangeNotifier {
         // r4: the delete went through online: the day's resends go now, in
         // number order (not on the 60 s timer).
         await _retryDayNow(d);
+        // 1.0.0+18: and those of the job day's other Crete days.
+        for (final x in numberGroup(d)) {
+          if (!identical(x, d)) await _retryDayNow(x);
+        }
         await changed();
       });
 
@@ -370,15 +383,20 @@ class FieldStore extends ChangeNotifier {
   /// r3: a hub delete for this day is still queued (offline, signed out or
   /// refused): nothing from the day is sent until it goes through, so the hub
   /// never has two rows with one field sample ID.
-  bool dayHeldForDelete(FieldDay d) => outbox.any((o) => o.kind == 'delete' && deleteDays[o.id] == d.id);
+  /// 1.0.0+18: a delete on any Crete day of the same job day holds them all
+  /// (they share one number series).
+  bool dayHeldForDelete(FieldDay d) => outbox.any((o) => o.kind == 'delete' && _jobDayIds(d).contains(deleteDays[o.id]));
+
+  /// 1.0.0+18: ids of every Crete day in [d]'s job day.
+  Set<String> _jobDayIds(FieldDay d) => {for (final x in numberGroup(d)) x.id};
 
   /// r3: that hub delete was refused (e.g. 403): shown on the day's banner.
-  bool dayDeleteRefused(FieldDay d) => outbox.any((o) => o.kind == 'delete' && deleteDays[o.id] == d.id && o.lastError == SendFail.refused.name);
+  bool dayDeleteRefused(FieldDay d) => outbox.any((o) => o.kind == 'delete' && _jobDayIds(d).contains(deleteDays[o.id]) && o.lastError == SendFail.refused.name); // 1.0.0+18: job day
 
   /// r3: what a send from a held day says.
   SendError _heldError(FieldDay d) {
     if (dayDeleteRefused(d)) return const SendError(SendFail.refused, heldForDeleteDetail);
-    final o = outbox.firstWhere((o) => o.kind == 'delete' && deleteDays[o.id] == d.id);
+    final o = outbox.firstWhere((o) => o.kind == 'delete' && _jobDayIds(d).contains(deleteDays[o.id])); // 1.0.0+18: job day
     return o.lastError == SendFail.signIn.name ? const SendError(SendFail.signIn) : const SendError(SendFail.offline, heldForDeleteDetail);
   }
 
@@ -443,20 +461,102 @@ class FieldStore extends ChangeNotifier {
     });
   }
 
+  /// 1.0.0+18 (Chris, Dec 16 9:46 AM): the Crete days of one project on the
+  /// same date are one job day for numbering: their samples count across
+  /// all of them (1, 2 on the first, then 3, 4 on the second). [d] included.
+  List<FieldDay> numberGroup(FieldDay d) {
+    final p = projectOfDay(d);
+    final g = <FieldDay>[
+      for (final x in p?.days ?? const <FieldDay>[])
+        if (isoDay(x.date) == isoDay(d.date)) x,
+    ];
+    if (!g.contains(d)) g.add(d);
+    return g;
+  }
+
+  /// 1.0.0+18 (Chris, Dec 16 9:48 AM): a new sample's number is the highest
+  /// number on the job day (every day in [numberGroup]) + 1.
+  int nextNumber(FieldDay d) {
+    var hi = 0;
+    for (final x in numberGroup(d)) {
+      for (final s in x.samples) {
+        if (s.number > hi) hi = s.number;
+        // 1.0.0+18 r2 (BeeBoop, C): a typed Field sample ID counts with the
+        // digits after a trailing "-C"; no such digits = no number.
+        final t = _typedCNumber(s);
+        if (t != null && t > hi) hi = t;
+      }
+    }
+    return hi + 1;
+  }
+
+  /// 1.0.0+18 r2: the Field sample ID the inspector typed, or null.
+  String? _typedId(FieldSample s) {
+    if (!s.info.containsKey('field_sample_id')) return null;
+    final v = s.info['field_sample_id']!.trim();
+    return v.isEmpty ? null : v;
+  }
+
+  /// 1.0.0+18 r2: the number after a trailing "-C" in a typed Field sample ID.
+  int? _typedCNumber(FieldSample s) {
+    final v = _typedId(s);
+    if (v == null) return null;
+    final m = RegExp(r'-C(\d+)$').firstMatch(v);
+    return m == null ? null : int.tryParse(m.group(1)!);
+  }
+
+  /// 1.0.0+18: lowest open number across the job day, not counting [skip].
+  int _lowestOpenInGroup(FieldDay d, {FieldSample? skip}) {
+    final used = <int>{
+      for (final x in numberGroup(d))
+        for (final s in x.samples)
+          if (!identical(s, skip)) s.number,
+    };
+    var n = 1;
+    while (used.contains(n)) {
+      n++;
+    }
+    return n;
+  }
+
   /// 1.0.0+14: after any delete on a day the live samples are 1..n in their
   /// current order (old gaps closed too). One already in Master (or on a
   /// pickup) is sent again to its same rows with the new number. The next New
-  /// Sample is the highest number + 1.
+  /// Sample is the highest number + 1. 1.0.0+18: across every day of the job
+  /// day ([numberGroup]), in number order (then day order).
   Future<void> _compact(FieldDay d) async {
-    final order = [...d.samples]..sort((a, b) => a.number.compareTo(b.number));
+    final group = numberGroup(d);
+    final order = [
+      for (final x in group)
+        for (final s in x.samples) (x, s),
+    ];
+    final at = {for (var i = 0; i < order.length; i++) order[i].$2: i};
+    order.sort((a, b) {
+      final c = a.$2.number.compareTo(b.$2.number);
+      return c != 0 ? c : at[a.$2]!.compareTo(at[b.$2]!);
+    });
+    // 1.0.0+18 r2 (BeeBoop, C): a sample with a typed Field sample ID keeps
+    // its number exactly; the others close up into 1, 2, 3... skipping the
+    // numbers the typed ones hold.
+    final held = <int>{for (final e in order) if (_typedId(e.$2) != null) e.$2.number};
+    var next = 1;
     for (var i = 0; i < order.length; i++) {
-      final x = order[i];
-      if (x.number == i + 1) continue;
-      x.number = i + 1;
-      await _renumbered(d, x);
+      final (day, x) = order[i];
+      if (_typedId(x) != null) continue;
+      while (held.contains(next)) {
+        next++;
+      }
+      if (x.number != next) {
+        x.number = next;
+        await _renumbered(day, x);
+      }
+      next++;
     }
-    d.samples.sort((a, b) => a.number.compareTo(b.number));
-    d.lastSampleNumber = order.length;
+    for (final x in group) {
+      x.samples.sort((a, b) => a.number.compareTo(b.number));
+      x.lastSampleNumber = x.samples.isEmpty ? 0 : x.samples.last.number;
+    }
+    if (group.length == 1) d.lastSampleNumber = order.length;
   }
 
   /// 1.0.0+14: [x] got a new number. Its Master + Review rows are sent again
@@ -554,7 +654,7 @@ class FieldStore extends ChangeNotifier {
   /// the day is held (a hub delete still queued) or waiting on its project.
   Future<void> _retryDayNow(FieldDay d) async {
     final p = projectOfDay(d);
-    if (p == null || !hub.signedIn || dayHeldForDelete(d) || dayWaitingOnProject(d)) return;
+    if (p == null || !hub.signedIn || dayHeldForDelete(d)) return; // 1.0.0+18: Waiting on project no longer holds
     if (!outbox.any((o) => _dayOfItem(o) == d)) return;
     final (_, err) = await _sendInOrder(p, d);
     if (err != null) return;
@@ -587,7 +687,7 @@ class FieldStore extends ChangeNotifier {
         // shows), and the sample is sent again after it, with the day's other
         // sends in number order, so the hub never has two rows with one field
         // sample ID at any moment.
-        final n = d.lowestOpenNumber(skip: s);
+        final n = _lowestOpenInGroup(d, skip: s); // 1.0.0+18: across the job day
         if (!d.samples.contains(s)) d.samples.add(s);
         if (n != s.number) {
           s.number = n;
@@ -627,6 +727,12 @@ class FieldStore extends ChangeNotifier {
         // r4: the delete went through online: the day's resends go now, in
         // number order (not on the 60 s timer).
         if (closeGap) await _retryDayNow(d);
+        // 1.0.0+18: and those of the job day's other Crete days.
+        if (closeGap) {
+          for (final x in numberGroup(d)) {
+            if (!identical(x, d)) await _retryDayNow(x);
+          }
+        }
         await changed();
         return out;
       });
@@ -675,6 +781,12 @@ class FieldStore extends ChangeNotifier {
           d.workOrderId = workOrderId;
           if (!isValidWo(d.woNumber) && isValidWo(woNumber)) d.woNumber = normalizeWo(woNumber);
           if (d.contractor.isEmpty) d.contractor = contractor;
+          // 1.0.0+18: the day's items already went with no Master record (no
+          // longer held); they go again, same rows, now on this record.
+          for (final s in d.samples) {
+            if (s.sentHash != null || s.hubTouched) _queue('sample', s.id, 'edited');
+          }
+          if (d.notesSentHash != null) _queue('daynotes', d.id, 'edited');
         }
         // 1.0.0+14: a pickup sent before the link goes again with it.
         _relinkPickups(d);
@@ -718,11 +830,45 @@ class FieldStore extends ChangeNotifier {
         await changed();
       });
 
+  /// 1.0.0+18 r2 (BeeBoop): a restored day never repeats a number on its job
+  /// day: its samples go after the highest existing number of the job day's
+  /// other Crete days, in their number order. Already above it: nothing
+  /// moves. A typed Field sample ID keeps its number and its ID.
+  Future<void> _placeRestoredDay(FieldDay d) async {
+    final others = [
+      for (final x in numberGroup(d))
+        if (!identical(x, d))
+          for (final s in x.samples) s,
+    ];
+    var hi = 0;
+    for (final s in others) {
+      if (s.number > hi) hi = s.number;
+      final t = _typedCNumber(s);
+      if (t != null && t > hi) hi = t;
+    }
+    if (!d.samples.any((s) => _typedId(s) == null && s.number <= hi)) return;
+    // A typed Field sample ID keeps its number exactly (C); the rest follow
+    // the highest number in their own order.
+    final order = [
+      for (final s in [...d.samples]..sort((a, b) => a.number.compareTo(b.number)))
+        if (_typedId(s) == null) s,
+    ];
+    for (var i = 0; i < order.length; i++) {
+      final s = order[i];
+      if (s.number == hi + 1 + i) continue;
+      s.number = hi + 1 + i;
+      await _renumbered(d, s);
+    }
+    d.samples.sort((a, b) => a.number.compareTo(b.number));
+    if (d.samples.isNotEmpty) d.lastSampleNumber = d.samples.last.number;
+  }
+
   /// Recently Deleted → Restore a day.
   Future<void> restoreDay(FieldProject p, FieldDay d) => _serial(() async {
         p.deletedDays.remove(d);
         d.deletedAt = null;
         if (!p.days.contains(d)) p.days.add(d);
+        await _placeRestoredDay(d); // 1.0.0+18 r2
         for (final s in d.samples) {
           if (s.queuedAtDelete) _queue('sample', s.id, 'restored');
           s.queuedAtDelete = false;
@@ -882,6 +1028,7 @@ class FieldStore extends ChangeNotifier {
     // kept in the queue (no badge, shows Sent) so a retry links it as soon
     // as Master has that WO.
     if (_awaitingLink.remove('$kind:$id')) _queue(kind, id, awaitingWoDetail);
+    if (_holdsFileOf(kind, id)) _queue(kind, id, heldFileDetail); // 1.0.0+18 r5 R5-1: held file keeps it pending
   }
 
   /// 1.0.0+16: 'kind:id' of items that just went to the hub with no Master
@@ -901,10 +1048,35 @@ class FieldStore extends ChangeNotifier {
   /// only once the day is linked or Master has the day's WO (a lookup only,
   /// the same cost as the old held retry). Otherwise it stays queued.
   Future<bool> _linkReady(OutboxItem o) async {
+    if (o.kind == 'pickup') return _pickupLinkReady(o); // 1.0.0+18
     final d = _dayOfItem(o);
     if (d == null || d.workOrderId != null || !isValidWo(d.woNumber)) return true;
     final t = await hub.resolve(woNumber: d.woNumber);
     return t.workOrderId != null;
+  }
+
+  /// 1.0.0+18: a pickup sent with no Master record while it names a real WO
+  /// goes again only once Master has one of the WOs it would be sent under
+  /// (a lookup only). Otherwise it stays quietly queued.
+  Future<bool> _pickupLinkReady(OutboxItem o) async {
+    final job = pickupJobs[o.id] ?? pickupLookup?.call(o.id);
+    if (job == null) return true;
+    final pickup = job.$1;
+    final day = pickup.dayId.isEmpty ? null : _dayById(pickup.dayId);
+    if (day != null && (day.workOrderId ?? '').isNotEmpty) return true;
+    final named = <String>[
+      if (day == null)
+        pickup.workOrder
+      else if (isValidWo(day.woNumber))
+        day.woNumber
+      else
+        for (final g in _pickupWoGroups(pickup, day)) g.$1,
+    ].where(isValidWo).toList();
+    if (named.isEmpty) return true;
+    for (final w in named) {
+      if ((await hub.resolve(woNumber: w, requireWorkOrder: false)).workOrderId != null) return true;
+    }
+    return false;
   }
 
   Future<void> _sendSampleNow(FieldProject p, FieldDay d, FieldSample s) async {
@@ -916,27 +1088,56 @@ class FieldStore extends ChangeNotifier {
     s.hubTouched = true;
     final measure = measureById(s.measureId);
     final paths = <String, String>{};
-    // 1.0.0+16: no Master record yet = no project folder for pictures; they
-    // go on the resend that follows the link (the rows go now).
-    final photosNow = target.projectId == null ? const <FieldPhoto>[] : s.photos;
+    // 1.0.0+18 r2 (Chris, Dec 16: "leave nothing"): pictures go now. No
+    // Master record = the hub unfiled folder; the resend after the link
+    // moves them into the project folder (same row).
+    final photosNow = s.photos;
+    final liveHeld = <String>{}; // 1.0.0+18 r6 R6-1
     for (final ph in photosNow) {
       final bytes = await readPhoto(ph.path);
       if (bytes == null) continue;
+      liveHeld.add('sample|${s.id}|${ph.id}|'); // 1.0.0+18 r6 R6-1
       final bytesHash = contentHashOf(base64Encode(bytes));
-      if (ph.hubPath.isNotEmpty && ph.hubHash == bytesHash) {
+      final relink = target.projectId != null && isUnfiledPath(ph.hubPath); // 1.0.0+18 r2
+      if (ph.hubPath.isNotEmpty && ph.hubHash == bytesHash && !relink) {
         // Same picture already in the hub: don't upload it again.
         paths[ph.kind] = ph.hubPath;
+        refusedFiles.removeWhere((k) => k.startsWith('sample|${s.id}|${ph.id}|')); // 1.0.0+18 r5 R5-1
         continue;
       }
       final ext = ph.path.endsWith('.png') ? 'png' : 'jpg';
-      paths[ph.kind] = await hub.uploadFile(
-        target,
-        'crete-pro-${isoDay(d.date)}-${s.id}-${ph.kind}.$ext',
-        HubFile(name: ph.name, bytes: bytes, mime: ext == 'png' ? 'image/png' : 'image/jpeg', note: 'MERK Crete Pro ${ph.kind.replaceAll('_', ' ')} · ${s.name}'),
-      );
+      // 1.0.0+18 r5 R5-1 (one rule for refused files): a picture the hub
+      // refused is held, never skipped: every later send writes it again at
+      // the current path; the rows still go without it meanwhile.
+      final heldFile = 'sample|${s.id}|${ph.id}|';
+      final refusedKey = '$heldFile$bytesHash';
+      final held = refusedFiles.any((k) => k.startsWith(heldFile)); // 1.0.0+18 r5 R5-2
+      final String placed;
+      try {
+        placed = await _placeFile( // 1.0.0+18 r2: was hub.uploadFile
+          target,
+          'crete-pro-${isoDay(d.date)}-${s.id}-${ph.kind}.$ext',
+          HubFile(name: ph.name, bytes: bytes, mime: ext == 'png' ? 'image/png' : 'image/jpeg', note: 'MERK Crete Pro ${ph.kind.replaceAll('_', ' ')} · ${s.name}'),
+          unfiledPath: relink ? ph.hubPath : '',
+          sameBytes: relink && ph.hubHash == bytesHash && !held, // 1.0.0+18 r5 R5-2: a held relink writes file + row again
+        );
+      } catch (e) {
+        // 1.0.0+18 r3 F4: no signal / signed out still stops the send (it is
+        // retried); a file the hub refuses never holds the sample.
+        final err = classifyError(e);
+        if (err.reason == SendFail.offline || err.reason == SendFail.signIn) rethrow;
+        _fileNotFiled(heldFile, refusedKey, ph.name, err);
+        continue;
+      }
+      refusedFiles.removeWhere((k) => k.startsWith(heldFile)); // 1.0.0+18 r5 R5-1: filed, no longer held
+      paths[ph.kind] = placed;
       ph.hubPath = paths[ph.kind]!;
       ph.hubHash = bytesHash;
     }
+    // 1.0.0+18 r6 R6-1: a held picture whose phone copy is gone (removed from
+    // the sample, or its file unreadable) is dropped, so the sample stops
+    // being re-sent. Reached only when the loop finished (no offline/signIn).
+    refusedFiles.removeWhere((k) => k.startsWith('sample|${s.id}|') && !liveHeld.any(k.startsWith));
     final hash = s.contentHash();
     final sampleId = sendFieldSampleId(d, s);
     await hub.upsert(
@@ -970,6 +1171,51 @@ class FieldStore extends ChangeNotifier {
   /// 1.0.0+14: Master record id each pickup row was last sent with ('' =
   /// none), so a pickup from a day linked later is sent again with the link.
   Map<String, String> pickupLinks = {};
+
+  /// 1.0.0+18 r2: pickup files sent with no project, by file name -> their
+  /// hub unfiled path, so the send after the link moves them (same row).
+  Map<String, String> unfiledFiles = {};
+
+  /// 1.0.0+18 r2 (hub unfiled folder, RELINK_DESIGN 3.3): puts one file on
+  /// the hub. With a project, a copy sent earlier with none ([unfiledPath]) is
+  /// moved into the project folder first and its same row updated; then the
+  /// current bytes go to that path unless [sameBytes] (the moved file is
+  /// already them). Returns the hub path.
+  Future<String> _placeFile(HubTarget target, String name, HubFile file, {String unfiledPath = '', bool sameBytes = false}) async {
+    final Object h = hub;
+    if (target.projectId != null && unfiledPath.isNotEmpty && isUnfiledPath(unfiledPath) && h is HubFileRelink) {
+      final moved = await h.relinkFile(target, unfiledPath);
+      if (moved != null) return sameBytes ? moved : h.uploadAt(target, moved, file);
+    }
+    return hub.uploadFile(target, name, file);
+  }
+
+  /// 1.0.0+18 r3 F4 / r5 R5-1: files the hub refused and still held, by key
+  /// (kind|item|file|bytes). Each is logged once and written again on every
+  /// later send until the file and its row both go; the phone keeps its copy.
+  Set<String> refusedFiles = {};
+
+  /// 1.0.0+18 r5 R5-1: queue detail of a sample or pickup that went out
+  /// with a refused file still held: kept quietly in the queue (no badge,
+  /// shows Sent) so every later send writes that file again.
+  static const heldFileDetail = 'heldFile';
+
+  /// 1.0.0+18 r5 R5-1: the sample or pickup [id] (still on the phone) has a
+  /// refused file still held.
+  bool _holdsFileOf(String kind, String id) {
+    if (kind == 'sample') return findSample(id) != null && refusedFiles.any((k) => k.startsWith('sample|$id|'));
+    if (kind == 'pickup') return (pickupJobs[id] ?? pickupLookup?.call(id)) != null && refusedFiles.any((k) => k.startsWith('pickup|crete-pro-pickup-$id-'));
+    return false;
+  }
+
+  /// 1.0.0+18 r3 F4 / r5 R5-1: logs a file the hub refused, once, and holds
+  /// it for the next send ([file] = its key without the bytes). Nothing is
+  /// deleted from the phone.
+  void _fileNotFiled(String file, String key, String name, SendError err) {
+    refusedFiles.removeWhere((k) => k.startsWith(file) && k != key);
+    if (!refusedFiles.add(key)) return;
+    debugPrint('Crete Pro file not filed (${err.reason.name}), held for the next send: $name ${err.detail}');
+  }
 
   /// 1.0.0+14: queues every sent pickup from [d] whose hub row does not carry
   /// the day's Master record yet. The typed WO is not needed for this.
@@ -1015,13 +1261,8 @@ class FieldStore extends ChangeNotifier {
         final loc = findSample(s.id);
         if (loc == null) return const SendOutcome(error: SendError(SendFail.refused, 'missing'));
         if (!s.hasAnyData) return const SendOutcome(skipped: 1, error: SendError(SendFail.refused, 'blank'));
-        if (waitingOnProject(loc.project, loc.day)) {
-          // 1.0.0+13: saved and queued until the project number is in.
-          _queue('sample', s.id, waitingOnProjectDetail);
-          if (dayNotesNeedSend(loc.day)) _queue('daynotes', loc.day.id, waitingOnProjectDetail);
-          await changed();
-          return const SendOutcome(queued: 1, error: SendError(SendFail.noWorkOrder, waitingOnProjectDetail));
-        }
+        // 1.0.0+18 (Chris, Dec 16 8:50 AM): a "Waiting on project" day is no
+        // longer held; it sends now with no Master record, like a blank WO.
         if (dayHeldForDelete(loc.day)) {
           // r3: a hub delete for this day goes first; this waits behind it.
           _queue('sample', s.id, heldForDeleteDetail);
@@ -1043,7 +1284,7 @@ class FieldStore extends ChangeNotifier {
             // "still queued" for this send's result. Only when this send wrote
             // it (sentAt moved): one held back behind an earlier failure keeps
             // its old sentAt and is still reported as queued.
-            final mine = mineInQueue != null && mineInQueue.lastError == awaitingWoDetail && s.sentAt != sentBefore ? null : mineInQueue;
+            final mine = mineInQueue != null && (mineInQueue.lastError == awaitingWoDetail || mineInQueue.lastError == heldFileDetail) && s.sentAt != sentBefore ? null : mineInQueue; // 1.0.0+18 r5 R5-1: heldFile too
             if (mine == null) {
               if (err == null && dayNotesNeedSend(loc.day)) {
                 try {
@@ -1096,21 +1337,8 @@ class FieldStore extends ChangeNotifier {
   Future<SendOutcome> sendDay(FieldDay d) => _serial(() async {
         final p = projectOfDay(d);
         if (p == null) return const SendOutcome(error: SendError(SendFail.refused, 'missing'));
-        if (waitingOnProject(p, d)) {
-          // 1.0.0+13: everything waits in the queue until the project number is in.
-          var q = 0, skip = 0;
-          for (final s in d.samples) {
-            if (s.isSentAndCurrent || !s.hasAnyData) {
-              skip++;
-              continue;
-            }
-            _queue('sample', s.id, waitingOnProjectDetail);
-            q++;
-          }
-          if (dayNotesNeedSend(d)) _queue('daynotes', d.id, waitingOnProjectDetail);
-          await changed();
-          return SendOutcome(skipped: skip, queued: q, error: const SendError(SendFail.noWorkOrder, waitingOnProjectDetail));
-        }
+        // 1.0.0+18 (Chris, Dec 16 8:50 AM): "Waiting on project" no longer
+        // holds the day; everything sends now with no Master record.
         if (dayHeldForDelete(d)) {
           // r3: a hub delete for this day goes first; everything waits behind it.
           var q = 0, skip = 0;
@@ -1207,8 +1435,7 @@ class FieldStore extends ChangeNotifier {
         for (final o in [...outbox]) {
           if (!outbox.contains(o)) continue;
           if (!o.dueAt(at)) continue;
-          // 1.0.0+13: a Waiting-on-project day's items stay queued.
-          if (_heldForProject(o)) continue;
+          // 1.0.0+18: a Waiting-on-project day's items are no longer held.
           // r3: a day with a hub delete still queued sends nothing else.
           if (o.kind != 'delete' && o.kind != 'pickupdelete' && o.kind != 'notesdelete' && _heldForDelete(o)) {
             held = true;
@@ -1276,11 +1503,6 @@ class FieldStore extends ChangeNotifier {
         return done;
       });
 
-  bool _heldForProject(OutboxItem o) {
-    final d = _dayOfItem(o);
-    return d != null && dayWaitingOnProject(d);
-  }
-
   /// r3: an item of a day whose hub delete is still queued.
   bool _heldForDelete(OutboxItem o) {
     final d = _dayOfItem(o);
@@ -1311,6 +1533,13 @@ class FieldStore extends ChangeNotifier {
 
   Future<void> _sendPickupNow(pk.Pickup pickup, pk.Project project) async {
     final day = pickup.dayId.isEmpty ? null : _dayById(pickup.dayId);
+    // 1.0.0+18: worked out again on every full send (see _sendPickupPart).
+    _awaitingLink.remove('pickup:${pickup.id}');
+    // 1.0.0+18 (Chris, Dec 16 8:48 AM): each line from a test carries that
+    // test's own actual cast date and time.
+    if (day != null && refreshPickupCasts(pickup, day) && (pickupHooks.store?.pickups.contains(pickup) ?? false)) {
+      await pickupHooks.store!.updatePickup(pickup);
+    }
     // r7: a day with no real typed WO and no Master link has nothing to send
     // the pickup under, so the pickup goes by its samples' WOs instead.
     final groups = day != null && !isValidWo(day.woNumber) && (day.workOrderId ?? '').isEmpty ? _pickupWoGroups(pickup, day) : const <(String, List<pk.Sample>)>[];
@@ -1464,6 +1693,10 @@ class FieldStore extends ChangeNotifier {
         },
       ),
     );
+    // 1.0.0+18: sent with no Master record while it names a real WO: kept
+    // quietly queued (awaitingWo), sent again once Master has that WO.
+    final named = wo ?? (day != null ? day.woNumber : pickup.workOrder);
+    if (target.workOrderId == null && isValidWo(named)) _awaitingLink.add('pickup:${pickup.id}');
     confirmPickup(pickup, DateTime.now());
     if (markSent) sentPickups.add(pickup.id);
     return target.workOrderId;
@@ -1477,7 +1710,31 @@ class FieldStore extends ChangeNotifier {
   /// stops the request itself from reaching the hub.
   Future<Map<String, dynamic>> _uploadPickupPictures(HubTarget target, pk.Pickup pickup, [String part = '']) async {
     final out = <String, dynamic>{};
-    if (target.projectId == null) return out;
+    // 1.0.0+18 r2 (Chris, Dec 16: "leave nothing"): with no project the files
+    // go to the hub unfiled folder; the send after the link moves them.
+    Future<String?> place(String name, HubFile f) async {
+      // 1.0.0+18 r5 R5-1: a file the hub refused is logged once and held, and
+      // the pickup's other files still go; every later send writes it again.
+      final heldFile = 'pickup|$name|';
+      final refusedKey = '$heldFile${contentHashOf(base64Encode(f.bytes))}';
+      final String path;
+      try {
+        path = await _placeFile(target, name, f, unfiledPath: unfiledFiles[name] ?? '');
+      } catch (e) {
+        final err = classifyError(e);
+        if (err.reason == SendFail.offline || err.reason == SendFail.signIn) rethrow;
+        _fileNotFiled(heldFile, refusedKey, name, err);
+        return null;
+      }
+      refusedFiles.removeWhere((k) => k.startsWith(heldFile)); // 1.0.0+18 r5 R5-1: filed, no longer held
+      if (isUnfiledPath(path)) {
+        unfiledFiles[name] = path;
+      } else {
+        unfiledFiles.remove(name);
+      }
+      return path;
+    }
+    final liveHeld = <String>{}; // 1.0.0+18 r6 R6-1
     try {
       final photos = <Map<String, dynamic>>[];
       for (var i = 0; i < pickup.photos.length; i++) {
@@ -1485,32 +1742,42 @@ class FieldStore extends ChangeNotifier {
         final entry = <String, dynamic>{...ph.toJson()};
         final bytes = await _pickupPhotoBytes(ph);
         if (bytes != null) {
-          entry['hub_path'] = await hub.uploadFile(
-            target,
+          liveHeld.add('pickup|crete-pro-pickup-${pickup.id}$part-photo-${i + 1}.jpg|'); // 1.0.0+18 r6 R6-1
+          final hp = await place( // 1.0.0+18 r2: was hub.uploadFile
             'crete-pro-pickup-${pickup.id}$part-photo-${i + 1}.jpg',
             HubFile(name: ph.name, bytes: bytes, mime: 'image/jpeg', note: 'MERK Crete Pro pickup photo · ${pickup.title}'),
           );
+          if (hp != null) entry['hub_path'] = hp; // 1.0.0+18 r3 F4
         }
         photos.add(entry);
         out['photos'] = photos;
       }
       if (pickup.hasLocation) {
         // 1.0.0+13: the combined pin map + route picture; drawn card as fallback.
+        liveHeld.add('pickup|crete-pro-pickup-${pickup.id}$part-map.png|'); // 1.0.0+18 r6 R6-1
         final map = await combinedPickupMap(pickup) ?? await renderMapCard(lat: pickup.lat!, lon: pickup.lon!);
-        out['map_image'] = await hub.uploadFile(
-          target,
+        final mp = await place( // 1.0.0+18 r2: was hub.uploadFile
           'crete-pro-pickup-${pickup.id}$part-map.png',
           HubFile(name: 'pickup-map.png', bytes: map, mime: 'image/png', note: 'MERK Crete Pro pickup map · ${pickup.title}'),
         );
+        if (mp != null) out['map_image'] = mp; // 1.0.0+18 r3 F4
       }
       final route = await pickupHooks.routeImage?.call(pickup);
       if (route != null && route.isNotEmpty) {
-        out['route_image'] = await hub.uploadFile(
-          target,
+        liveHeld.add('pickup|crete-pro-pickup-${pickup.id}$part-route.png|'); // 1.0.0+18 r6 R6-1
+        final rp = await place( // 1.0.0+18 r2: was hub.uploadFile
           'crete-pro-pickup-${pickup.id}$part-route.png',
           HubFile(name: 'pickup-route.png', bytes: route, mime: 'image/png', note: 'MERK Crete Pro pickup route · ${pickup.title}'),
         );
+        if (rp != null) out['route_image'] = rp; // 1.0.0+18 r3 F4
       }
+      // 1.0.0+18 r6 R6-1: a held pickup file whose phone copy is gone (photo
+      // removed or its bytes missing, map/route picture no longer drawn) is
+      // dropped, so the pickup stops being re-sent. Only this pickup+part.
+      final pfx = 'pickup|crete-pro-pickup-${pickup.id}$part-';
+      refusedFiles.removeWhere(
+        (k) => (k.startsWith('${pfx}photo-') || k.startsWith('${pfx}map.png|') || k.startsWith('${pfx}route.png|')) && !liveHeld.any(k.startsWith),
+      );
     } catch (e) {
       final err = classifyError(e);
       if (err.reason == SendFail.offline || err.reason == SendFail.signIn) throw err;
@@ -1557,12 +1824,8 @@ class FieldStore extends ChangeNotifier {
           sentPickups.add(pickup.id);
         }
         final pday = pickup.dayId.isEmpty ? null : _dayById(pickup.dayId);
-        if (pday != null && dayWaitingOnProject(pday)) {
-          // 1.0.0+13: queued until the day's project number is in.
-          _queue('pickup', pickup.id, waitingOnProjectDetail);
-          await changed();
-          return const SendOutcome(queued: 1, error: SendError(SendFail.noWorkOrder, waitingOnProjectDetail));
-        }
+        // 1.0.0+18 (Chris, Dec 16 8:50 AM): a "Waiting on project" day's
+        // pickup is no longer held; it sends now with no Master record.
         if (pday != null && dayHeldForDelete(pday)) {
           // r3: a hub delete for this day goes first.
           _queue('pickup', pickup.id, heldForDeleteDetail);
