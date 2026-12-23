@@ -10,6 +10,7 @@ import 'remote/remote_service.dart';
 import 'hub/field_hub.dart';
 import 'hub/hub_merge.dart'; // ADD (1.0.0+19)
 import 'hub/mix_designs.dart'; // ADD (1.0.0+20)
+import 'hub/wo_specimens.dart'; // ADD (1.0.0+21)
 import 'models.dart';
 import 'pickup/hooks.dart';
 import 'pickup/from_day.dart' show refreshPickupCasts;
@@ -148,6 +149,21 @@ class FieldStore extends ChangeNotifier {
         }
         final ams = j['autoMixSamples'];
         if (ams is List) autoMixSamples.addAll([for (final x in ams) '$x']);
+        // ADD (1.0.0+21): work order specimen plans per day, and what Crete
+        // put on each sample by itself.
+        final wsp = j['woSpecimens'];
+        if (wsp is Map) {
+          woSpecimens = {
+            for (final e in wsp.entries)
+              if (e.value is Map)
+                '${e.key}': {
+                  'wo': '${(e.value as Map)['wo'] ?? ''}',
+                  'plans': [for (final x in ((e.value as Map)['plans'] as List? ?? const [])) if (x is Map) SpecimenPlan.fromJson(Map<String, dynamic>.from(x))],
+                },
+          };
+        }
+        final asp = j['autoSpecimens'];
+        if (asp is Map) autoSpecimens = {for (final e in asp.entries) '${e.key}': '${e.value}'};
         final pr = j['pickupRoutes'];
         if (pr is Map) {
           pickupRoutes = {
@@ -169,6 +185,7 @@ class FieldStore extends ChangeNotifier {
     loaded = true;
     notifyListeners();
     unawaited(pullHubEdits()); // ADD (1.0.0+19): app load pulls Master Pocket Mode edits
+    autoApplyWoSpecimens(); // ADD (1.0.0+21): saved work order plans, offline too
     unawaited(pullHubMixes()); // ADD (1.0.0+20): app load pulls Hub mix designs
   }
 
@@ -196,12 +213,18 @@ class FieldStore extends ChangeNotifier {
         if (hubMerge.isNotEmpty) 'hubMerge': hubMerge, // ADD (1.0.0+19)
         if (hubMixLinks.isNotEmpty) 'hubMixLinks': {for (final e in hubMixLinks.entries) e.key: e.value.toJson()}, // ADD (1.0.0+20)
         if (autoMixSamples.isNotEmpty) 'autoMixSamples': autoMixSamples.toList(), // ADD (1.0.0+20)
+        if (woSpecimens.isNotEmpty)
+          'woSpecimens': {
+            for (final e in woSpecimens.entries) e.key: {'wo': e.value['wo'], 'plans': [for (final p in e.value['plans'] as List<SpecimenPlan>) p.toJson()]},
+          }, // ADD (1.0.0+21)
+        if (autoSpecimens.isNotEmpty) 'autoSpecimens': autoSpecimens, // ADD (1.0.0+21)
       }),
     );
   }
 
   /// Call after any edit: redraws and saves right away.
   Future<void> changed() async {
+    autoApplyWoSpecimens(); // ADD (1.0.0+21): e.g. a ticket or mix pick just named the sample's mix
     notifyListeners();
     await save();
   }
@@ -330,7 +353,8 @@ class FieldStore extends ChangeNotifier {
     d.samples.add(s);
     await changed();
     autoApplyHubMixes(); // ADD (1.0.0+20)
-    if (autoMixSamples.contains(s.id)) await save();
+    final specChanged = autoApplyWoSpecimens(); // ADD (1.0.0+21)
+    if (autoMixSamples.contains(s.id) || specChanged) await save();
     return s;
   }
 
@@ -2146,6 +2170,7 @@ class FieldStore extends ChangeNotifier {
         if (mergeHubMixRows(mixes, hubMixLinks, rows)) changedAny = true;
       }
       if (autoApplyHubMixes()) changedAny = true;
+      if (await pullWoSpecimens()) changedAny = true; // ADD (1.0.0+21)
       if (changedAny) {
         await changed();
       }
@@ -2235,6 +2260,134 @@ class FieldStore extends ChangeNotifier {
       }
     }
     return any;
+  }
+
+  // ---------- ADD (1.0.0+21): work order Test specimens, zero-click ----------
+
+  /// Day id -> {'wo': linked work order id, 'plans': the specimen plans}
+  /// parsed from that work order (saved, so it works offline and for samples
+  /// added later on the same day).
+  Map<String, Map<String, dynamic>> woSpecimens = {};
+
+  /// Sample id -> the break list Crete put on it from the work order, so a
+  /// later change on the Hub can follow while the inspector has not edited it.
+  Map<String, String> autoSpecimens = {};
+
+  static const defaultBreaks = ['7', '28', '28', '28', 'H'];
+
+  /// Reads details + work_instructions of every linked work order (read
+  /// only), saves the parsed specimen plans per day, then applies them.
+  /// Safe offline or signed out: does nothing then, and never throws.
+  /// Returns true when anything changed.
+  Future<bool> pullWoSpecimens() async {
+    final h = hub;
+    var any = autoApplyWoSpecimens();
+    if (h is! HubWorkOrderSpecimens || !hub.signedIn) return any;
+    final src = h as HubWorkOrderSpecimens;
+    final ids = <String>{};
+    for (final p in projects) {
+      if (p.deletedAt != null) continue;
+      for (final d in p.days) {
+        final wo = (d.workOrderId ?? '').trim();
+        if (d.deletedAt == null && wo.isNotEmpty) ids.add(wo);
+      }
+    }
+    if (ids.isEmpty) return any;
+    try {
+      final rows = await src.readWorkOrderSpecimens(ids.toList());
+      final byWo = <String, List<SpecimenPlan>>{};
+      for (final r in rows) {
+        final id = '${r['id'] ?? ''}'.trim();
+        if (id.isNotEmpty) byWo[id] = specimenPlansFromWorkOrder(r);
+      }
+      for (final p in projects) {
+        for (final d in p.days) {
+          final wo = (d.workOrderId ?? '').trim();
+          if (wo.isEmpty || !byWo.containsKey(wo)) continue;
+          final plans = byWo[wo]!;
+          final before = jsonEncode(_woSpecJson(woSpecimens[d.id]));
+          if (plans.isEmpty) {
+            woSpecimens.remove(d.id);
+          } else {
+            woSpecimens[d.id] = {'wo': wo, 'plans': plans};
+          }
+          if (jsonEncode(_woSpecJson(woSpecimens[d.id])) != before) any = true;
+        }
+      }
+    } catch (e) {
+      debugPrint('Crete Pro work order specimens pull skipped: $e');
+    }
+    if (autoApplyWoSpecimens()) any = true;
+    return any;
+  }
+
+  Object? _woSpecJson(Map<String, dynamic>? e) => e == null
+      ? null
+      : {'wo': e['wo'], 'plans': [for (final p in e['plans'] as List<SpecimenPlan>) p.toJson()]};
+
+  /// The saved plans for [d], only while they belong to its current work order.
+  List<SpecimenPlan> woSpecimenPlans(FieldDay d) {
+    final e = woSpecimens[d.id];
+    final wo = (d.workOrderId ?? '').trim();
+    if (e == null || wo.isEmpty || e['wo'] != wo) return const [];
+    return e['plans'] as List<SpecimenPlan>;
+  }
+
+  /// Zero-click: on a day linked to a work order with specimen plans, every
+  /// unsent sample whose Test specimens are still the untouched default (or
+  /// still what Crete put on by itself) gets the work order's cylinder count
+  /// and break schedule, and its size only when the work order names one.
+  /// Auto values are marked in s.carried ('specimens:breaks',
+  /// 'specimens:size'), so an untouched sample still counts as blank and is
+  /// never sent blank. A sample the inspector edited, or one already sent,
+  /// is never changed. Returns true when anything changed.
+  bool autoApplyWoSpecimens() {
+    var any = false;
+    for (final p in projects) {
+      if (p.deletedAt != null) continue;
+      for (final d in p.days) {
+        if (d.deletedAt != null) continue;
+        final plans = woSpecimenPlans(d);
+        if (plans.isEmpty) continue;
+        for (final s in d.samples) {
+          if (_applyWoSpecimensTo(s, plans)) any = true;
+        }
+      }
+    }
+    return any;
+  }
+
+  bool _sameList(List<String> a, List<String> b) => a.length == b.length && [for (var i = 0; i < a.length; i++) a[i] == b[i]].every((x) => x);
+
+  bool _applyWoSpecimensTo(FieldSample s, List<SpecimenPlan> plans) {
+    if (s.sentAt != null || s.deletedAt != null) return false;
+    final plan = specimenPlanFor(plans, s.mix['mix_id'] ?? '');
+    if (plan == null || plan.breaks.isEmpty) return false;
+    final cur = s.breaks.join(',');
+    final auto = autoSpecimens[s.id];
+    final countTyped = s.info.containsKey('specimens_count') && s.info['specimens_count']!.trim() != '${s.breaks.length}';
+    final untouched = _sameList(s.breaks, defaultBreaks) || (auto != null && auto == cur);
+    var changed = false;
+    if (untouched && !countTyped) {
+      if (cur != plan.breaks.join(',')) {
+        s.breaks = [...plan.breaks];
+        changed = true;
+      }
+      if (autoSpecimens[s.id] != s.breaks.join(',')) {
+        autoSpecimens[s.id] = s.breaks.join(',');
+        s.carried['specimens:breaks'] = s.breaks.join(',');
+        changed = true;
+      }
+      // Cylinder size: only when the work order names one, and only while
+      // the size is the default or one Crete put on itself.
+      final size = plan.size;
+      if (size != null && s.specimenSize != size && (s.specimenSize == '4x8' || s.carried['specimens:size'] == s.specimenSize)) {
+        s.specimenSize = size;
+        s.carried['specimens:size'] = size;
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   /// Pushes a mix Chris saved or scanned in Crete Pro up to

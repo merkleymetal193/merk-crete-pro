@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models.dart' show isValidWo, normalizeWo;
 import 'hub_merge.dart'; // ADD (1.0.0+19)
 import 'mix_designs.dart'; // ADD (1.0.0+20)
+import 'wo_specimens.dart'; // ADD (1.0.0+21)
 
 /// Why a send did not go through.
 enum SendFail {
@@ -199,7 +200,7 @@ bool isUnfiledPath(String path) {
   return parts.length >= 4 && parts[1] == 'unfiled';
 }
 
-class SupabaseHubGateway implements HubGateway, HubFileRelink, HubSampleReader, HubMixDesigns { // 1.0.0+18 r2: + HubFileRelink; 1.0.0+19: + HubSampleReader; 1.0.0+20: + HubMixDesigns
+class SupabaseHubGateway implements HubGateway, HubFileRelink, HubSampleReader, HubMixDesigns, HubWorkOrderSpecimens { // 1.0.0+18 r2: + HubFileRelink; 1.0.0+19: + HubSampleReader; 1.0.0+20: + HubMixDesigns; 1.0.0+21: + HubWorkOrderSpecimens
   SupabaseHubGateway({this.client});
   final SupabaseClient? client;
   SupabaseClient get _c => client ?? Supabase.instance.client;
@@ -638,6 +639,20 @@ class SupabaseHubGateway implements HubGateway, HubFileRelink, HubSampleReader, 
       }
       final ins = await _c.from('mix_designs').insert(body).select('id');
       return ins.isEmpty ? null : ins.first['id'] as String?;
+    } catch (e) {
+      throw classifyError(e);
+    }
+  }
+
+  // ---------- ADD (1.0.0+21): work order Test specimens (read only) ----------
+
+  @override
+  Future<List<Map<String, dynamic>>> readWorkOrderSpecimens(List<String> workOrderIds) async {
+    if (workOrderIds.isEmpty) return const [];
+    if (_c.auth.currentUser == null) throw const SendError(SendFail.signIn);
+    try {
+      final rows = await _c.from('work_orders').select('id, details, work_instructions').inFilter('id', workOrderIds);
+      return [for (final r in rows as List) Map<String, dynamic>.from(r as Map)];
     } catch (e) {
       throw classifyError(e);
     }
