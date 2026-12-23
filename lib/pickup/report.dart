@@ -14,6 +14,9 @@ int _sampleNo(Pickup pickup, int i) {
   if (i < pickup.samples.length) {
     final m = RegExp(r'C(\d+)$').firstMatch(pickup.samples[i].setId.trim());
     if (m != null) return int.parse(m.group(1)!);
+    // 1.0.0+22: Field sample ID defaults to the plain sample number ("3").
+    final plain = RegExp(r'^\d+$').firstMatch(pickup.samples[i].setId.trim());
+    if (plain != null) return int.parse(plain.group(0)!);
   }
   return i + 1;
 }

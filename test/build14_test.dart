@@ -136,7 +136,7 @@ void main() {
       expect(s[0].number, 1);
       // r4: online, the resends go right after the delete (not on the timer).
       expect(store.outbox, isEmpty, reason: 'the renumbered sample and the sent pickup already went again');
-      expect(pickup.samples.map((x) => x.setId), ['WO1-26-31540-C01', 'WO1-26-31540-C02'], reason: 'the pickup shows the new number');
+      expect(pickup.samples.map((x) => x.setId), ['1', '2'], reason: 'the pickup shows the new number'); // +22 (Chris OK, Dec 23): plain sample number
       final inserts = hub.inserts;
       await store.retryOutbox();
       expect(store.outbox, isEmpty);
@@ -147,14 +147,14 @@ void main() {
       final full = hub.rows['concrete_sample|${s[2].id}']!;
       expect((full.details['sample'] as Map)['number'], 2);
       expect((full.details['sample'] as Map)['name'], 'Sample 2');
-      expect((full.details['sample'] as Map)['field_sample_id'], 'WO1-26-31540-C02');
+      expect((full.details['sample'] as Map)['field_sample_id'], '2'); // +22 (Chris OK, Dec 23): plain sample number
       expect(full.details['report_text'], contains('Sample 2'));
       expect(full.details['report_text'], isNot(contains('Sample 3')));
-      expect(full.sampleId, 'WO1-26-31540-C02');
+      expect(full.sampleId, '2'); // +22 (Chris OK, Dec 23): plain sample number
       final review = hub.rows['concrete_sample_review|review-${s[2].id}']!;
       expect(review.details['sample'], 'Sample 2');
       final pk = hub.rows['pickup_request|pickup-${pickup.id}']!;
-      expect([for (final x in pk.details['samples'] as List) (x as Map)['setId']], ['WO1-26-31540-C01', 'WO1-26-31540-C02']);
+      expect([for (final x in pk.details['samples'] as List) (x as Map)['setId']], ['1', '2']); // +22 (Chris OK, Dec 23): plain sample number
       final next = await store.addSample(d);
       expect(next.number, 3, reason: 'next New Sample is max + 1');
       expect(d.lastSampleNumber, 3);
@@ -381,7 +381,7 @@ void main() {
       expect(t.projectId, LinkHub.projectId);
       expect(t.workOrderId, LinkHub.woId);
       final pk = hub.rows['pickup_request|pickup-${pickup.id}']!;
-      expect([for (final x in pk.details['samples'] as List) (x as Map)['setId']], ['WO1-26-31678-C01', 'WO1-26-31678-C02']);
+      expect([for (final x in pk.details['samples'] as List) (x as Map)['setId']], ['1', '2']); // +22 (Chris OK, Dec 23): plain sample number
       expect((await store.addSample(d)).number, 3, reason: 'next New Sample is 3');
     }
 
@@ -541,9 +541,9 @@ void main() {
         }
         await store.retryOutbox();
         expect(store.outbox, isEmpty);
-        expect(pickup.samples.map((x) => x.setId), ['WO1-26-31540-C01', 'WO1-26-31540-C02']);
+        expect(pickup.samples.map((x) => x.setId), ['1', '2']); // +22 (Chris OK, Dec 23): plain sample number
         expect(pickup.samples.map((x) => x.testId), [s[0].id, s[2].id]);
-        expect(hubPickupIds(hub, pickup), ['WO1-26-31540-C01', 'WO1-26-31540-C02']);
+        expect(hubPickupIds(hub, pickup), ['1', '2']); // +22 (Chris OK, Dec 23): plain sample number
         expect(hub.count('pickup_request'), 1);
         expect(hub.maxDup, 1);
       });
@@ -554,9 +554,9 @@ void main() {
       await store.deleteSample(d, s[1]);
       await store.moveSampleToRecentlyDeleted(d, s[2]);
       await store.retryOutbox();
-      expect(pickup.samples.map((x) => x.setId), ['WO1-26-31540-C01', 'WO1-26-31540-C02']);
+      expect(pickup.samples.map((x) => x.setId), ['1', '2']); // +22 (Chris OK, Dec 23): plain sample number
       expect(pickup.samples.map((x) => x.testId), [s[0].id, s[3].id]);
-      expect(hubPickupIds(hub, pickup), ['WO1-26-31540-C01', 'WO1-26-31540-C02']);
+      expect(hubPickupIds(hub, pickup), ['1', '2']); // +22 (Chris OK, Dec 23): plain sample number
       expect(hub.maxDup, 1);
     });
 
@@ -589,8 +589,8 @@ void main() {
       expect(hub.maxDup, 1, reason: 'never two rows with one field ID');
       expect(hub.count('concrete_sample'), 3);
       final ids = [for (final row in hub.rows.values.where((x) => x.recordType == 'concrete_sample')) row.sampleId]..sort();
-      expect(ids, ['WO1-26-31540-C01', 'WO1-26-31540-C02', 'WO1-26-31540-C03']);
-      expect(hubPickupIds(hub, pickup), ['WO1-26-31540-C01', 'WO1-26-31540-C02']);
+      expect(ids, ['1', '2', '3']); // +22 (Chris OK, Dec 23): plain sample number
+      expect(hubPickupIds(hub, pickup), ['1', '2']); // +22 (Chris OK, Dec 23): plain sample number
     });
 
     test('refused delete (403): the day stays held and says so; sends flush after the delete goes', () async {
@@ -646,14 +646,14 @@ void main() {
       final kinds = [for (final o in store.outbox) '${o.kind}:${o.id}'];
       expect(kinds.indexOf('sample:${s[2].id}'), lessThan(kinds.indexOf('sample:${s[1].id}')));
       expect(pickup.samples.map((x) => x.testId), [s[0].id, s[2].id, s[1].id], reason: 'back on its pickup, in number order');
-      expect(pickup.samples.map((x) => x.setId), ['WO1-26-31540-C01', 'WO1-26-31540-C02', 'WO1-26-31540-C03']);
+      expect(pickup.samples.map((x) => x.setId), ['1', '2', '3']); // +22 (Chris OK, Dec 23): plain sample number
       hub.online = true;
       await store.retryOutbox();
       expect(store.outbox, isEmpty);
       expect(hub.maxDup, 1);
       expect(hub.count('concrete_sample'), 3);
       expect((hub.rows['concrete_sample|${s[1].id}']!.details['sample'] as Map)['number'], 3);
-      expect(hubPickupIds(hub, pickup), ['WO1-26-31540-C01', 'WO1-26-31540-C02', 'WO1-26-31540-C03']);
+      expect(hubPickupIds(hub, pickup), ['1', '2', '3']); // +22 (Chris OK, Dec 23): plain sample number
     });
 
     test('restore before the delete flushes, same number: r4, the delete still goes first, then the sample again', () async {
@@ -672,7 +672,7 @@ void main() {
       expect(hub.ops.indexOf('upsert:concrete_sample|${s[2].id}'), greaterThan(i));
       expect(hub.maxDup, 1);
       expect(hub.count('concrete_sample'), 3);
-      expect(hubPickupIds(hub, pickup), ['WO1-26-31540-C01', 'WO1-26-31540-C02', 'WO1-26-31540-C03']);
+      expect(hubPickupIds(hub, pickup), ['1', '2', '3']); // +22 (Chris OK, Dec 23): plain sample number
     });
   });
 
@@ -758,13 +758,13 @@ void main() {
       hub.offAfterUps = 1;
       await store.retryOutbox();
       expect(hub.maxDup, 1);
-      expect([for (final r in hub.rows.values) if (r.recordType == 'concrete_sample') r.sampleId]..sort(), ['WO1-26-31540-C01', 'WO1-26-31540-C03', 'WO1-26-31540-C04']);
+      expect([for (final r in hub.rows.values) if (r.recordType == 'concrete_sample') r.sampleId]..sort(), ['1', '3', '4']); // +22 (Chris OK, Dec 23): plain sample number
       expect(store.outbox.where((o) => o.kind == 'sample').length, 2);
       hub.online = true;
       await store.retryOutbox();
       expect(hub.maxDup, 1);
       expect(store.outbox, isEmpty);
-      expect([for (final r in hub.rows.values) if (r.recordType == 'concrete_sample') r.sampleId]..sort(), ['WO1-26-31540-C01', 'WO1-26-31540-C02', 'WO1-26-31540-C03']);
+      expect([for (final r in hub.rows.values) if (r.recordType == 'concrete_sample') r.sampleId]..sort(), ['1', '2', '3']); // +22 (Chris OK, Dec 23): plain sample number
     });
 
     test('a refused resend holds the higher numbers of its day (no two rows with one ID)', () async {
@@ -799,7 +799,7 @@ void main() {
       await store.retryOutbox();
       expect(store.outbox, isEmpty);
       expect(hub.maxDup, 1);
-      expect(hub.rows['concrete_sample|${s[0].id}']!.sampleId, 'WO1-26-31540-C04');
+      expect(hub.rows['concrete_sample|${s[0].id}']!.sampleId, '4'); // +22 (Chris OK, Dec 23): plain sample number
     });
 
     test('lab email: each line is labelled with its field sample ID number, not its place on the pickup', () {

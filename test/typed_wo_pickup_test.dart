@@ -80,19 +80,19 @@ void main() {
       final a = await _test(store, d);
       final b = await _test(store, d, mix: 'F35-35', truck: '14');
       expect(dayWoLabel(d), 'Pending');
-      expect(autoInfo(a, 'field_sample_id', day: d), '');
+      expect(autoInfo(a, 'field_sample_id', day: d), '1'); // +22 (Chris OK, Dec 23): plain sample number
       a.woNumber = 'WO1-26-11111';
       b.woNumber = 'WO1-26-22222';
       await store.changed();
       expect(dayWoLabel(d), 'WO1-26-11111, WO1-26-22222');
-      expect(autoInfo(a, 'field_sample_id', day: d), 'WO1-26-11111-C01');
-      expect(autoInfo(b, 'field_sample_id', day: d), 'WO1-26-22222-C02');
+      expect(autoInfo(a, 'field_sample_id', day: d), '1'); // +22 (Chris OK, Dec 23): plain sample number
+      expect(autoInfo(b, 'field_sample_id', day: d), '2'); // +22 (Chris OK, Dec 23): plain sample number
       await store.sendDay(d);
       expect(hub.calls.first.$1, 'wo-dec7', reason: "both tests go on the one Master work order (the day's)");
       expect(d.workOrderId, isNotNull);
       expect(hub.rows['concrete_sample|${a.id}']!.details['work_order_number'], 'WO1-26-11111');
       expect(hub.rows['concrete_sample|${b.id}']!.details['work_order_number'], 'WO1-26-22222');
-      expect(hub.rows['concrete_sample|${a.id}']!.sampleId, 'WO1-26-11111-C01');
+      expect(hub.rows['concrete_sample|${a.id}']!.sampleId, '1'); // +22 (Chris OK, Dec 23): plain sample number
       expect(hub.count('concrete_sample'), 2);
       final inserts = hub.inserts;
       // Fix a wrong WO on one test and send again: same row, no copy.
@@ -103,7 +103,7 @@ void main() {
       expect(hub.inserts, inserts, reason: 'no duplicate');
       expect(hub.count('concrete_sample'), 2);
       expect(hub.rows['concrete_sample|${b.id}']!.details['work_order_number'], 'WO1-26-33333');
-      expect(hub.rows['concrete_sample|${b.id}']!.sampleId, 'WO1-26-33333-C02');
+      expect(hub.rows['concrete_sample|${b.id}']!.sampleId, '2'); // +22 (Chris OK, Dec 23): plain sample number
     });
 
     test('the day WO is the default; a test can override it; anything but a valid WO is Pending and sends blank', () async {
@@ -116,12 +116,12 @@ void main() {
       expect(sampleWo(d, a), 'WO1-26-12345');
       b.woNumber = '120726-097'; // a dispatch number typed by mistake: Pending, never blocked
       expect(sampleWo(d, b), '');
-      expect(autoInfo(b, 'field_sample_id', day: d), '');
+      expect(autoInfo(b, 'field_sample_id', day: d), '2'); // +22 (Chris OK, Dec 23): plain sample number
       expect(b.woNumber, '120726-097', reason: 'what was typed is kept exactly');
       await store.sendDay(d);
       expect(hub.rows['concrete_sample|${a.id}']!.details['work_order_number'], 'WO1-26-12345');
       expect(hub.rows['concrete_sample|${b.id}']!.details['work_order_number'], '');
-      expect(hub.rows['concrete_sample|${b.id}']!.sampleId, isNull);
+      expect(hub.rows['concrete_sample|${b.id}']!.sampleId, '2'); // +22 (Chris OK, Dec 23): plain sample number
     });
 
     test('a WO typed as w03-26-03708 or W03-26-03708 is stored and sent as WO3-26-03708; W12-26-30202 stays Pending', () async {
@@ -143,7 +143,7 @@ void main() {
       expect(hub.rows['concrete_sample|${a.id}']!.details['work_order_number'], 'WO1-26-30418');
       expect(hub.rows['concrete_sample|${b.id}']!.details['work_order_number'], '');
       expect(hub.rows['concrete_sample|${c.id}']!.details['work_order_number'], 'WO3-26-03708');
-      expect(hub.rows['concrete_sample|${c.id}']!.sampleId, startsWith('WO3-26-03708-C'));
+      expect(hub.rows['concrete_sample|${c.id}']!.sampleId, '3'); // +22 (Chris OK, Dec 23): plain sample number
     });
 
     test('a typed WO survives a restart', () async {
@@ -195,7 +195,7 @@ void main() {
       expect(p.samples.length, 4);
       expect(p.samples.map((s) => s.testId).toList(), [for (final s in tests) s.id]);
       expect(p.samples.map((s) => s.mixId).toSet(), {'SC0339610A'});
-      expect(p.samples.map((s) => s.setId).toList(), ['WO1-26-12345-C01', 'WO1-26-12345-C02', 'WO1-26-12345-C03', 'WO1-26-12345-C04']);
+      expect(p.samples.map((s) => s.setId).toList(), ['1', '2', '3', '4']); // +22 (Chris OK, Dec 23): plain sample number
       expect(p.samples.every((s) => s.sets == 1 && s.perSet == 5 && s.castAt == DateTime(2026, 12, 5, 9, 15)), isTrue);
       expect(p.totalSpecimens, 20);
     });
@@ -208,7 +208,7 @@ void main() {
       final p = await pickupFromDay(t.pickups, t.project, t.day, [a, b, c]);
       expect(p.samples.map((s) => s.mixId).toList(), ['SC0339610A', 'F35-35', 'F35-35']);
       expect(p.workOrder, '', reason: 'Pending: nothing typed yet');
-      expect(p.samples.map((s) => s.setId).toList(), ['', '', '']);
+      expect(p.samples.map((s) => s.setId).toList(), ['1', '2', '3']); // +22 (Chris OK, Dec 23): plain sample number
       expect(p.samples[1].castAt, DateTime(2026, 12, 5, 11, 15));
       final two = await pickupFromDay(t.pickups, t.project, t.day, [b, c]);
       expect(identical(two, p), isFalse);
@@ -234,7 +234,7 @@ void main() {
       final p2 = pickups2.pickupById(p.id)!;
       expect(p2.dayId, t.day.id);
       expect(p2.samples.map((s) => s.testId).toList(), [a.id, b.id]);
-      expect(p2.samples.map((s) => s.setId).toList(), ['WO1-26-12345-C01', 'WO1-26-12345-C02']);
+      expect(p2.samples.map((s) => s.setId).toList(), ['1', '2']); // +22 (Chris OK, Dec 23): plain sample number
       expect(p2.workOrder, 'WO1-26-12345');
       final store2 = testStore(hub: t.hub, docs: t.docs);
       await store2.load();
@@ -447,7 +447,7 @@ void main() {
     // The prefilled pickup.
     await show(pk.PickupScreen(store: pickups, pickupId: made.id), h: 2400);
     expect(find.text('WO3-26-03708'), findsWidgets);
-    expect(find.text('Sample 1 · WO3-26-03708-C01'), findsOneWidget);
+    expect(find.text('Sample 1 · 1'), findsOneWidget); // +22 (Chris OK, Dec 23): plain sample number
     await shot('14_pickup_prefilled');
   });
 }

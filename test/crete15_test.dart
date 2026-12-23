@@ -53,17 +53,17 @@ void main() {
       pickupHooks.store = PickupStore()..pickups = [pickup('wo1-26-31678')];
       final hub = sampleHubDetails(project: p, day: d, s: s);
       expect(hub['work_order_number'], 'WO1-26-31678');
-      expect(hub['sample']['field_sample_id'], 'WO1-26-31678-C01');
-      expect(hub['test_info']['field_sample_id'], 'WO1-26-31678-C01');
+      expect(hub['sample']['field_sample_id'], '1'); // +22 (Chris, Dec 23): plain sample number
+      expect(hub['test_info']['field_sample_id'], '1'); // +22
       final rev = sampleReviewDetails(project: p, day: d, s: s);
       expect(rev['work_order_number'], 'WO1-26-31678');
-      expect(rev['field_sample_id'], 'WO1-26-31678-C01');
-      expect(sendFieldSampleId(d, s), 'WO1-26-31678-C01');
+      expect(rev['field_sample_id'], '1'); // +22
+      expect(sendFieldSampleId(d, s), '1'); // +22
       // unchanged on screen / report text
       expect(sampleWo(d, s), '');
-      expect(effectiveInfo(s, 'field_sample_id', day: d), '');
+      expect(effectiveInfo(s, 'field_sample_id', day: d), '1'); // +22: sample number, no WO needed
       expect(dayWoLabel(d), 'Pending');
-      expect(hub['report_text'], contains('Field sample ID: \n'));
+      expect(hub['report_text'], contains('Field sample ID: 1\n')); // +22
       expect(hub['report_text'], isNot(contains('WO1-26-31678')));
     });
     test('never overrides typed text: day WO typed (even invalid), sample WO typed, typed field sample ID', () async {
@@ -91,7 +91,7 @@ void main() {
       pickupHooks.store = PickupStore()..pickups = [pickup('WO1-26-31678', dayId: 'other')];
       expect(sampleHubDetails(project: p, day: d, s: s)['work_order_number'], '');
       pickupHooks.store = PickupStore()..pickups = [pickup('Pending')];
-      expect(sampleHubDetails(project: p, day: d, s: s)['sample']['field_sample_id'], '');
+      expect(sampleHubDetails(project: p, day: d, s: s)['sample']['field_sample_id'], '1'); // +22
       pickupHooks.store = null;
       expect(sampleHubDetails(project: p, day: d, s: s)['work_order_number'], '');
     });

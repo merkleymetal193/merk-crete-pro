@@ -306,10 +306,10 @@ void main() {
 
     test('real Dec 11 Sample 3 (cast never stamped): Date cast, hub, Review and report are blank, never Sampled', () {
       expect(effectiveCastAt(_s3()), isNull);
-      expect(effectiveInfo(_s3(), 'date_cast', day: day), '');
+      expect(effectiveInfo(_s3(), 'date_cast', day: day), '12/12/26'); // +22 (Chris, Dec 23): Date cast from the Sampled date
       final h = sampleHubDetails(project: p, day: day, s: _s3());
       expect(h['times']['cast'], isNull);
-      expect((h['test_info'] as Map)['date_cast'], '');
+      expect((h['test_info'] as Map)['date_cast'], '12/12/26'); // +22
       expect(sampleReviewDetails(project: p, day: day, s: _s3())['times']['Specimens cast'], '');
       expect(h['times']['sampled'], startsWith('2026-12-12T05:31'), reason: 'Sampled itself is unchanged');
     });
@@ -485,7 +485,7 @@ void main() {
       await add(store, b);
       expect(a.samples.map((x) => x.number), [1, 2]);
       expect(b.samples.map((x) => x.number), [3, 4]);
-      expect(effectiveInfo(b.samples.first, 'field_sample_id', day: b), 'WO1-26-31678-C03');
+      expect(effectiveInfo(b.samples.first, 'field_sample_id', day: b), '3'); // +22 (Chris, Dec 23): plain sample number
       final other = await store.addDay(p, date: DateTime(2026, 12, 12));
       expect((await add(store, other)).number, 1, reason: 'another date starts again');
       final p2 = await store.addProject(name: 'Prado', number: '26-0412');
@@ -503,7 +503,7 @@ void main() {
       expect(b.samples.map((s) => s.number), [2, 3]);
       await store.retryOutbox();
       final ids = [for (final w in hub.rows.values) if (w.recordType == 'concrete_sample') w.sampleId]..sort();
-      expect(ids, ['WO1-26-31678-C01', 'WO1-26-31678-C02', 'WO1-26-31678-C03']);
+      expect(ids, ['1', '2', '3']); // +22 (Chris, Dec 23): plain sample number
       expect(store.outbox, isEmpty);
     });
 

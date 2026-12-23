@@ -30,6 +30,8 @@ class _TestInfoScreenState extends State<TestInfoScreen> {
   void _set(String key, String v) {
     setInfo(s, key, v);
     widget.store.changed();
+    // 1.0.0+22: redraw so a box scrolled off and back shows what was typed.
+    setState(() {});
   }
 
   Future<void> _editTime(String key) async {
@@ -167,6 +169,7 @@ class _TestInfoScreenState extends State<TestInfoScreen> {
           onChanged: (v) {
             s.info['specimens_count'] = v;
             widget.store.changed();
+            setState(() {}); // 1.0.0+22: same as _set, survives scrolling
           },
         ),
         _label('Break schedule (days) · test group'),

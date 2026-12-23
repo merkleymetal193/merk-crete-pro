@@ -160,7 +160,7 @@ void main() {
       await store.restoreSample(d, s2);
       expect(s2.number, 4, reason: '1.0.0+14: the restored sample takes the lowest open number');
       expect(n.number, 3, reason: '1.0.0+14: nothing else moves on restore');
-      expect(effectiveInfo(n, 'field_sample_id', day: d), 'WO1-26-31540-C03');
+      expect(effectiveInfo(n, 'field_sample_id', day: d), '3'); // +22 (Chris OK, Dec 23): plain sample number
     });
 
     test('restore: a newer sample already sent keeps its number; the restored one takes the next open number', () async {

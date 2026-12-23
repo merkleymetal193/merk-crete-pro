@@ -150,7 +150,7 @@ void main() {
     });
 
     test('sample 3 (cast never stamped): cast date blank everywhere', () {
-      expect(effectiveInfo(s3(), 'date_cast', day: day), '');
+      expect(effectiveInfo(s3(), 'date_cast', day: day), '12/12/26'); // +22 (Chris OK, Dec 23): Date cast from the Sampled date
       final h = sampleHubDetails(project: proj, day: day, s: s3());
       expect(h['times']['cast'], isNull);
       expect(sampleReviewDetails(project: proj, day: day, s: s3())['times']['Specimens cast'], '');

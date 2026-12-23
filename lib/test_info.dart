@@ -130,8 +130,9 @@ String autoInfo(FieldSample s, String key, {required FieldDay day, String measur
 
   switch (key) {
     case 'field_sample_id':
-      final wo = sampleWo(day, s);
-      return wo.isEmpty ? '' : '$wo-C${s.number.toString().padLeft(2, '0')}';
+      // 1.0.0+22 (Chris, Dec 23): the plain sample number (1, 2, ...). A typed
+      // Field sample ID is kept as typed (effectiveInfo returns it first).
+      return '${s.number}';
     case 'ticket':
       return tk('ticket_number');
     case 'truck':
@@ -174,7 +175,14 @@ String autoInfo(FieldSample s, String key, {required FieldDay day, String measur
       return measureCode;
     case 'date_cast':
       final c = effectiveCastAt(s);
-      return c == null ? '' : mdy(c);
+      // 1.0.0+22 (Chris, Dec 23): before Specimens cast is stamped, Date cast
+      // shows the Sampled date (as builds +1 to +15 did). Only this date; the
+      // cast time itself stays blank everywhere (effectiveCastAt unchanged).
+      if (c == null) {
+        final t = s.times[TruckTime.sampled];
+        return t == null ? '' : mdy(t);
+      }
+      return mdy(c);
     case 'time_sampled':
       final t = s.times[TruckTime.sampled];
       return t == null ? '' : hm(t);

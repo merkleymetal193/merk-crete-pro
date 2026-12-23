@@ -152,7 +152,7 @@ void main() {
     final store = testStore(hub: hub);
     final d = await openWorkOrderDay(store, pendingWo());
     final s = await filledSample(store, d);
-    expect(autoInfo(s, 'field_sample_id', day: d), ''); // Pending: no WO-based ID
+    expect(autoInfo(s, 'field_sample_id', day: d), '1'); // Pending: no WO-based ID // +22 (Chris OK, Dec 23): plain sample number
     expect(hub.calls, isEmpty);
     await store.sendSample(s);
     expect(hub.calls.single.$1, 'wo-dec7', reason: 'sent to the picked Master work order');
@@ -169,7 +169,7 @@ void main() {
     expect(hub.calls.last, (linked, 'WO1-26-12345'));
     final row = hub.rows['concrete_sample|${s.id}']!;
     expect(row.details['work_order_number'], 'WO1-26-12345');
-    expect(row.sampleId, 'WO1-26-12345-C01');
+    expect(row.sampleId, '1'); // +22 (Chris OK, Dec 23): plain sample number
   });
 
   test('fix a wrong date (and WO): Master row updated in place, no duplicate', () async {

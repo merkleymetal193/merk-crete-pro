@@ -348,7 +348,7 @@ void main() {
     final seed = await seedStoryboard(store);
     fillResults(seed.s3);
     final d = seed.day, s = seed.s3;
-    expect(effectiveInfo(s, 'field_sample_id', day: d), 'WO1-26-31540-C03');
+    expect(effectiveInfo(s, 'field_sample_id', day: d), '3'); // +22 (Chris OK, Dec 23): plain sample number
     expect(effectiveInfo(s, 'supplier', day: d), 'Coastal Ready Mix');
     expect(effectiveInfo(s, 'design_strength_psi', day: d), '4000');
     expect(effectiveInfo(s, 'measured_slump_in', day: d), '4.5');
@@ -440,7 +440,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Test Info'), findsOneWidget);
     expect(find.text('Coastal Ready Mix'), findsWidgets);
-    expect(find.text('WO1-26-31540-C01'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget); // +22 (Chris OK, Dec 23): plain sample number
     await tester.scrollUntilVisible(find.byKey(const ValueKey('ti-done')), 400, scrollable: find.byType(Scrollable).first);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('ti-done')));

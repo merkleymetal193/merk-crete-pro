@@ -214,7 +214,7 @@ void main() {
       await store.restoreSample(d, c3);
       expect(n.number, 3, reason: 'on a pickup: never renumbered');
       expect(c3.number, 4, reason: 'the restored sample takes the next open number');
-      expect(effectiveInfo(n, 'field_sample_id', day: d), 'WO1-26-31540-C03', reason: 'the pickup still names the right cylinder set');
+      expect(effectiveInfo(n, 'field_sample_id', day: d), '3', reason: 'the pickup still names the right cylinder set'); // +22 (Chris OK, Dec 23): plain sample number
     });
 
     test('a queued (unsent) pickup counts too', () async {
