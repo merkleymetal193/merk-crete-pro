@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models.dart' show isValidWo, normalizeWo;
 import 'hub_merge.dart'; // ADD (1.0.0+19)
+import 'mix_designs.dart'; // ADD (1.0.0+20)
 
 /// Why a send did not go through.
 enum SendFail {
@@ -198,7 +199,7 @@ bool isUnfiledPath(String path) {
   return parts.length >= 4 && parts[1] == 'unfiled';
 }
 
-class SupabaseHubGateway implements HubGateway, HubFileRelink, HubSampleReader { // 1.0.0+18 r2: + HubFileRelink; 1.0.0+19: + HubSampleReader
+class SupabaseHubGateway implements HubGateway, HubFileRelink, HubSampleReader, HubMixDesigns { // 1.0.0+18 r2: + HubFileRelink; 1.0.0+19: + HubSampleReader; 1.0.0+20: + HubMixDesigns
   SupabaseHubGateway({this.client});
   final SupabaseClient? client;
   SupabaseClient get _c => client ?? Supabase.instance.client;
@@ -569,6 +570,74 @@ class SupabaseHubGateway implements HubGateway, HubFileRelink, HubSampleReader {
             'updated_at': r['updated_at']?.toString(),
           },
       ];
+    } catch (e) {
+      throw classifyError(e);
+    }
+  }
+
+  // ---------- ADD (1.0.0+20): shared mix designs (public.mix_designs) ----------
+
+  @override
+  Future<List<Map<String, dynamic>>> readMixDesigns(List<String> projectIds) async {
+    if (projectIds.isEmpty) return const [];
+    if (_c.auth.currentUser == null) throw const SendError(SendFail.signIn);
+    try {
+      final rows = await _c.from('mix_designs').select().inFilter('project_id', projectIds);
+      return [for (final r in rows as List) Map<String, dynamic>.from(r as Map)];
+    } catch (e) {
+      throw classifyError(e);
+    }
+  }
+
+  @override
+  Future<String?> projectOfWorkOrder(String workOrderId) async {
+    if (workOrderId.isEmpty) return null;
+    if (_c.auth.currentUser == null) throw const SendError(SendFail.signIn);
+    try {
+      final wo = await _c.from('work_orders').select('project_id').eq('id', workOrderId).maybeSingle();
+      return wo?['project_id'] as String?;
+    } catch (e) {
+      throw classifyError(e);
+    }
+  }
+
+  /// The unique key is an expression index (company_id, project_id,
+  /// lower(btrim(mix_id))), which PostgREST cannot name in on_conflict, so
+  /// this reads the project's row for the mix ID first, then updates it or
+  /// inserts a new one. Blank values are never sent (see hubRowFromSavedMix).
+  @override
+  Future<String?> pushMixDesign(String projectId, Map<String, dynamic> row, {List<String> workOrderIds = const []}) async {
+    if (_c.auth.currentUser == null) throw const SendError(SendFail.signIn);
+    final mixId = '${row['mix_id'] ?? ''}'.trim();
+    if (projectId.isEmpty || mixId.isEmpty) return null;
+    try {
+      final existing = await _c.from('mix_designs').select('id, mix_id, work_order_ids').eq('project_id', projectId);
+      Map<String, dynamic>? hit;
+      for (final r in existing as List) {
+        final m = Map<String, dynamic>.from(r as Map);
+        if ('${m['mix_id'] ?? ''}'.trim().toLowerCase() == mixId.toLowerCase()) {
+          hit = m;
+          break;
+        }
+      }
+      final body = Map<String, dynamic>.from(row)..['mix_id'] = mixId;
+      if (hit != null) {
+        final ids = [for (final w in (hit['work_order_ids'] as List? ?? const [])) '$w'];
+        for (final w in workOrderIds) {
+          if (w.isNotEmpty && !ids.contains(w)) ids.add(w);
+        }
+        if (workOrderIds.isNotEmpty) body['work_order_ids'] = ids;
+        body.remove('source'); // keep who first wrote the row
+        await _c.from('mix_designs').update(body).eq('id', hit['id'] as String);
+        return hit['id'] as String?;
+      }
+      body['project_id'] = projectId;
+      if (workOrderIds.isNotEmpty) {
+        body['work_order_id'] = workOrderIds.first;
+        body['work_order_ids'] = workOrderIds;
+      }
+      final ins = await _c.from('mix_designs').insert(body).select('id');
+      return ins.isEmpty ? null : ins.first['id'] as String?;
     } catch (e) {
       throw classifyError(e);
     }

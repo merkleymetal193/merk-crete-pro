@@ -203,6 +203,7 @@ class _SampleScreenState extends State<SampleScreen> {
       s.photos.removeWhere((p) => p.kind == 'truck_ticket');
       s.photos.add(FieldPhoto(id: newFieldId(), kind: 'truck_ticket', path: rel, name: doc.name));
       final n = applyTicketToSample(s, read, dayDate: day.date, mixes: store.mixes);
+      store.combineSavedMixAfterTicket(s); // ADD (1.0.0+20): Hub saved mix spec fills blanks
       await store.changed();
       final note = ticketMixReplacedNote(s);
       if (mounted) toast(context, note ?? (n == 0 ? 'Ticket read. Nothing new to fill.' : 'Ticket read. $n fields filled.'));

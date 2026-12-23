@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../hub/doc_read.dart';
@@ -135,6 +137,7 @@ class _MixFormScreenState extends State<MixFormScreen> {
       widget.store.mixes.add(m);
     }
     await widget.store.changed();
+    unawaited(widget.store.pushMixToHub(m)); // ADD (1.0.0+20): share to Hub mix_designs
     widget.onSaved?.call(m);
     if (mounted) Navigator.of(context).pop(m);
   }

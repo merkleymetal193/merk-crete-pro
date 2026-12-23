@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../hub/wo_autofill.dart';
@@ -117,6 +119,7 @@ Future<FieldDay> openWorkOrderDay(FieldStore store, MasterWorkOrder wo) async {
       if (d.contractor.isEmpty) d.contractor = wo.contractor;
       if (pending && d.woNumber == wo.number) d.woNumber = '';
       await store.changed();
+      unawaited(store.pullHubMixes()); // ADD (1.0.0+20)
       return d;
     }
   }

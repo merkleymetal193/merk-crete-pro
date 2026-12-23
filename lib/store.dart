@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'remote/remote_service.dart';
 import 'hub/field_hub.dart';
 import 'hub/hub_merge.dart'; // ADD (1.0.0+19)
+import 'hub/mix_designs.dart'; // ADD (1.0.0+20)
 import 'models.dart';
 import 'pickup/hooks.dart';
 import 'pickup/from_day.dart' show refreshPickupCasts;
@@ -140,6 +141,13 @@ class FieldStore extends ChangeNotifier {
               if (e.value is Map) '${e.key}': {for (final f in (e.value as Map).entries) '${f.key}': '${f.value}'},
           };
         }
+        // ADD (1.0.0+20): Hub mix links.
+        final hml = j['hubMixLinks'];
+        if (hml is Map) {
+          hubMixLinks = {for (final e in hml.entries) if (e.value is Map) '${e.key}': HubMixLink.fromJson(Map<String, dynamic>.from(e.value as Map))};
+        }
+        final ams = j['autoMixSamples'];
+        if (ams is List) autoMixSamples.addAll([for (final x in ams) '$x']);
         final pr = j['pickupRoutes'];
         if (pr is Map) {
           pickupRoutes = {
@@ -161,6 +169,7 @@ class FieldStore extends ChangeNotifier {
     loaded = true;
     notifyListeners();
     unawaited(pullHubEdits()); // ADD (1.0.0+19): app load pulls Master Pocket Mode edits
+    unawaited(pullHubMixes()); // ADD (1.0.0+20): app load pulls Hub mix designs
   }
 
   Future<void> startRemote() => remote.start(savedId: remoteButtonId, enabled: remoteEnabled);
@@ -185,6 +194,8 @@ class FieldStore extends ChangeNotifier {
         if (unfiledFiles.isNotEmpty) 'unfiledFiles': unfiledFiles, // 1.0.0+18 r2
         if (refusedFiles.isNotEmpty) 'refusedFiles': refusedFiles.toList(), // 1.0.0+18 r3 F4
         if (hubMerge.isNotEmpty) 'hubMerge': hubMerge, // ADD (1.0.0+19)
+        if (hubMixLinks.isNotEmpty) 'hubMixLinks': {for (final e in hubMixLinks.entries) e.key: e.value.toJson()}, // ADD (1.0.0+20)
+        if (autoMixSamples.isNotEmpty) 'autoMixSamples': autoMixSamples.toList(), // ADD (1.0.0+20)
       }),
     );
   }
@@ -278,6 +289,7 @@ class FieldStore extends ChangeNotifier {
     final d = FieldDay(id: newFieldId(), date: DateTime(date.year, date.month, date.day), woNumber: woNumber.trim(), workOrderId: workOrderId, contractor: contractor);
     p.days.add(d);
     await changed();
+    unawaited(pullHubMixes()); // ADD (1.0.0+20)
     return d;
   }
 
@@ -317,6 +329,8 @@ class FieldStore extends ChangeNotifier {
     }
     d.samples.add(s);
     await changed();
+    autoApplyHubMixes(); // ADD (1.0.0+20)
+    if (autoMixSamples.contains(s.id)) await save();
     return s;
   }
 
@@ -803,6 +817,7 @@ class FieldStore extends ChangeNotifier {
         // 1.0.0+14: a pickup sent before the link goes again with it.
         _relinkPickups(d);
         await changed();
+        unawaited(pullHubMixes()); // ADD (1.0.0+20)
       });
 
   /// A Pending day's work order arrived in Master: link the day to it, the
@@ -822,6 +837,7 @@ class FieldStore extends ChangeNotifier {
         // 1.0.0+14: a pickup sent before the link goes again with it.
         _relinkPickups(d);
         await changed();
+        unawaited(pullHubMixes()); // ADD (1.0.0+20)
       });
 
   /// Long-press a day, first choice: move it to the project's Recently
@@ -1437,6 +1453,7 @@ class FieldStore extends ChangeNotifier {
   /// never blocks the items behind it.
   Future<int> retryOutbox({DateTime? now}) => _serial(() async {
         await _pullHubEditsNow(); // ADD (1.0.0+19): refresh pulls Master Pocket Mode edits
+        unawaited(pullHubMixes()); // ADD (1.0.0+20)
         if (outbox.isEmpty || !hub.signedIn) return 0;
         var done = 0;
         final at = now ?? DateTime.now();
@@ -2071,6 +2088,203 @@ class FieldStore extends ChangeNotifier {
   /// Pulls Master +20 Pocket Mode edits from the hub into every sample that
   /// has been sent (app load, refresh). Safe offline: does nothing then.
   Future<void> pullHubEdits() => _serial(_pullHubEditsNow);
+
+  // ---------- ADD (1.0.0+20): Hub mix_designs, zero-click ----------
+
+  /// Saved mix id -> what the Hub has for it (hub row, project, work orders).
+  Map<String, HubMixLink> hubMixLinks = {};
+
+  /// Samples whose mix Crete put on by itself from the day's linked Hub mix
+  /// (still marked carried). A ticket for another mix may replace it.
+  final Set<String> autoMixSamples = {};
+
+  bool _mixPulling = false;
+
+  /// Hub projects this phone knows: project links, plus the project of any
+  /// linked work order whose project id is not known yet.
+  Future<Set<String>> _hubProjectIds(HubMixDesigns h) async {
+    final ids = <String>{};
+    for (final p in projects) {
+      if (p.deletedAt != null) continue;
+      final hp = (p.hubProjectId ?? '').trim();
+      if (hp.isNotEmpty) ids.add(hp);
+      for (final d in p.days) {
+        final wo = (d.workOrderId ?? '').trim();
+        if (hp.isEmpty && wo.isNotEmpty) {
+          try {
+            final pid = await h.projectOfWorkOrder(wo);
+            if (pid != null && pid.isNotEmpty) {
+              p.hubProjectId = pid;
+              ids.add(pid);
+            }
+          } catch (_) {}
+        }
+      }
+    }
+    return ids;
+  }
+
+  /// Pulls public.mix_designs for every linked project into Saved Mixes and
+  /// puts the day's linked mix on samples that have no mix yet. Safe offline
+  /// or signed out: does nothing then, and never throws.
+  Future<void> pullHubMixes() async {
+    final h = hub;
+    if (h is! HubMixDesigns) return;
+    final mixesHub = h as HubMixDesigns;
+    if (!hub.signedIn) return;
+    // A pull already running may have started before this project/day was
+    // linked: wait for it, then pull again.
+    while (_mixPulling) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    _mixPulling = true;
+    try {
+      final ids = await _hubProjectIds(mixesHub);
+      var changedAny = false;
+      if (ids.isNotEmpty) {
+        final rows = await mixesHub.readMixDesigns(ids.toList());
+        if (mergeHubMixRows(mixes, hubMixLinks, rows)) changedAny = true;
+      }
+      if (autoApplyHubMixes()) changedAny = true;
+      if (changedAny) {
+        await changed();
+      }
+    } catch (e) {
+      debugPrint('Crete Pro mix pull skipped: $e');
+    } finally {
+      _mixPulling = false;
+    }
+  }
+
+  /// Zero-click: on a day whose work order has exactly one mix tied to it on
+  /// the Hub, every unsent sample with no mix gets that mix (marked carried,
+  /// so an untouched sample still counts as blank and is never sent). A
+  /// sample that already has a mix (picked, carried from the last sample, or
+  /// read from a ticket) is left alone. Returns true when anything changed.
+  bool autoApplyHubMixes() {
+    var any = false;
+    for (final p in projects) {
+      if (p.deletedAt != null) continue;
+      for (final d in p.days) {
+        if (d.deletedAt != null) continue;
+        final m = linkedMixForWorkOrder(mixes, hubMixLinks, d.workOrderId);
+        if (m == null) continue;
+        for (final s in d.samples) {
+          if (s.sentAt != null) continue;
+          if (s.mixRefId != null || s.mix.values.any((v) => v.trim().isNotEmpty)) continue;
+          final blankBefore = !s.hasAnyData;
+          applyMixToSample(s, m);
+          autoMixSamples.add(s.id);
+          if (blankBefore || s.carried.isNotEmpty) {
+            for (final e in s.mix.entries) {
+              s.carried['mix:${e.key}'] = e.value;
+            }
+            if (s.photos.any((ph) => ph.kind == 'mix_design')) s.carried['photos'] = '${s.photos.length}';
+          }
+          any = true;
+        }
+      }
+    }
+    return any;
+  }
+
+  /// After a truck ticket read: when the ticket's Mix ID matches a saved mix
+  /// (now including mixes pulled from the Hub), fill that mix's spec blanks
+  /// on the sample; when the ticket printed no Mix ID and the sample's mix
+  /// was put on by Crete from the day's linked mix, keep it and fill its
+  /// blanks. Ticket values already on the sample are never overwritten.
+  /// Returns true when anything changed.
+  bool combineSavedMixAfterTicket(FieldSample s) {
+    final f = s.ticketRead['fields'];
+    String ticketMix = '';
+    if (f is Map) {
+      for (final k in const ['mix_id', 'mix_design_number', 'mix_number']) {
+        final v = '${f[k] ?? ''}'.trim();
+        if (v.isNotEmpty && v.toLowerCase() != 'null') {
+          ticketMix = v;
+          break;
+        }
+      }
+    }
+    SavedMix? m;
+    if (ticketMix.isNotEmpty) {
+      for (final x in mixes) {
+        if (mixKey(x.mixId) == mixKey(ticketMix)) {
+          m = x;
+          break;
+        }
+      }
+    } else if (autoMixSamples.contains(s.id) && s.mixRefId != null) {
+      m = mixById(s.mixRefId);
+    }
+    if (m == null) return false;
+    var any = false;
+    if (s.mixRefId == null) {
+      s.mixRefId = m.id;
+      if (s.mixNickname.trim().isEmpty) s.mixNickname = m.nickname;
+      if (s.mixMaterials.isEmpty) s.mixMaterials = [...m.materials];
+      any = true;
+    } else if (s.mixRefId != m.id) {
+      return false;
+    }
+    for (final e in m.fields.entries) {
+      if (e.value.trim().isEmpty) continue;
+      if ((s.mix[e.key] ?? '').trim().isEmpty) {
+        s.mix[e.key] = e.value;
+        any = true;
+      }
+    }
+    return any;
+  }
+
+  /// Pushes a mix Chris saved or scanned in Crete Pro up to
+  /// public.mix_designs (source 'crete_pro') on every linked Hub project it
+  /// belongs to: the project it came from, else projects whose days use it,
+  /// else the only linked project. Offline, signed out, no mix ID, or no
+  /// linked project: nothing is sent and nothing fails.
+  Future<void> pushMixToHub(SavedMix m) async {
+    final h = hub;
+    if (h is! HubMixDesigns || !hub.signedIn) return;
+    final mixesHub = h as HubMixDesigns;
+    if (m.mixId.isEmpty) return;
+    try {
+      final targets = <String, List<String>>{};
+      final link = hubMixLinks[m.id];
+      if (link != null && link.projectId.isNotEmpty) {
+        targets[link.projectId] = [];
+      } else {
+        for (final p in projects) {
+          final hp = (p.hubProjectId ?? '').trim();
+          if (p.deletedAt != null || hp.isEmpty) continue;
+          for (final d in p.days) {
+            for (final s in d.samples) {
+              if (s.mixRefId == m.id || (s.mix['mix_id'] ?? '').trim().isNotEmpty && mixKey(s.mix['mix_id']!) == mixKey(m.mixId)) {
+                final wos = targets.putIfAbsent(hp, () => []);
+                final wo = (d.workOrderId ?? '').trim();
+                if (wo.isNotEmpty && !wos.contains(wo)) wos.add(wo);
+              }
+            }
+          }
+        }
+        if (targets.isEmpty) {
+          final linked = {for (final p in projects) if (p.deletedAt == null && (p.hubProjectId ?? '').trim().isNotEmpty) p.hubProjectId!.trim()};
+          if (linked.length == 1) targets[linked.first] = [];
+        }
+      }
+      for (final e in targets.entries) {
+        final id = await mixesHub.pushMixDesign(e.key, hubRowFromSavedMix(m), workOrderIds: e.value);
+        final l = hubMixLinks.putIfAbsent(m.id, () => HubMixLink());
+        if (l.projectId.isEmpty) l.projectId = e.key;
+        if (id != null) l.hubId = id;
+        for (final w in e.value) {
+          if (!l.workOrderIds.contains(w)) l.workOrderIds.add(w);
+        }
+      }
+      if (targets.isNotEmpty) await save();
+    } catch (e) {
+      debugPrint('Crete Pro mix push skipped: $e');
+    }
+  }
 
 }
 

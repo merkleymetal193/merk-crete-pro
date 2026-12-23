@@ -60,6 +60,7 @@ class _MerkCreteProAppState extends State<MerkCreteProApp> with WidgetsBindingOb
       unawaited(widget.store.retryOutbox());
       // A Pending day fills in once its work order is in Master.
       unawaited(autoFillFromMaster(widget.store));
+      unawaited(widget.store.pullHubMixes()); // ADD (1.0.0+20)
       _retry = Timer.periodic(const Duration(seconds: 60), (_) => widget.store.retryOutbox());
     }
   }
@@ -70,6 +71,7 @@ class _MerkCreteProAppState extends State<MerkCreteProApp> with WidgetsBindingOb
       widget.store.remote.onResume();
       unawaited(widget.store.retryOutbox());
       unawaited(autoFillFromMaster(widget.store));
+      unawaited(widget.store.pullHubMixes()); // ADD (1.0.0+20)
     }
   }
 
